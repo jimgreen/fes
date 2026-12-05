@@ -1590,6 +1590,45 @@ def handle_ux_api(handler, parts, query, method, store, component):
         body = handler._body()
         return handler._json(200, decode_packet_payload(body))
 
+    if parts in (["manual"], ["static", "manual.css"], ["static", "manual.js"]):
+        if method != "GET":
+            raise ApiError(405, "只支持 GET")
+        if parts[0] == "static":
+            mime = "text/css" if parts[1].endswith(".css") else "application/javascript"
+            return send_static(handler, assets / parts[1], mime + "; charset=utf-8")
+        if component in ("c", "t", "s"):
+            return send_static(
+                handler,
+                assets / "manual.html",
+                "text/html; charset=utf-8",
+                transform=lambda raw: render_workbench(raw, component, "manual.html"),
+                cache_key=f"workbench:{component}:manual.html",
+            )
+        return send_static(handler, assets / "manual.html", "text/html; charset=utf-8")
+
+    if parts == ["manual-raw"]:
+        if method != "GET":
+            raise ApiError(405, "使用说明只支持 GET")
+        guide_path = Path(__file__).resolve().parent.parent / "docs" / "scdfe_usage_guide.html"
+        if not guide_path.is_file():
+            raise ApiError(404, "未找到使用说明文件 docs/scdfe_usage_guide.html")
+        orig_csp = getattr(handler, "security_csp", None)
+        orig_frame = getattr(handler, "security_frame_options", None)
+        handler.security_frame_options = "SAMEORIGIN"
+        handler.security_csp = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+            "font-src 'self' data:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'"
+        )
+        try:
+            send_static(handler, guide_path, "text/html; charset=utf-8", cache_key="manual:raw")
+            return True
+        finally:
+            if orig_csp is not None:
+                handler.security_csp = orig_csp
+            if orig_frame is not None:
+                handler.security_frame_options = orig_frame
+
     if parts == ["dashboard-all"]:
         if method != "GET":
             raise ApiError(405, "只支持 GET")

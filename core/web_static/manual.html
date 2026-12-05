@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ethereal-scifi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>使用说明 · SCADA</title>
+  <link rel="stylesheet" href="/static/manual.css">
+  <link rel="stylesheet" href="/static/ui-theme.css">
+  <script defer src="/static/manual.js"></script>
+</head>
+<body data-manual="1">
+  <header><strong>SCADA · 使用说明</strong><a href="/">返回工作台</a></header>
+  <main>
+    <section class="manual-root" aria-label="SCDFE 功能与使用说明">
+      <div class="manual-bar">
+        <div class="manual-bar-left">
+          <svg class="ui-ico manual-bar-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+            <path d="M8 7h8M8 11h6"/>
+          </svg>
+          <strong>SCDFE 使用说明</strong>
+          <span class="manual-source-tag">docs/scdfe_usage_guide.html</span>
+        </div>
+        <div class="manual-bar-right">
+          <select id="manual-section" class="manual-select" aria-label="快速跳转章节">
+            <option value="toc">目录总览</option>
+            <option value="architecture">01 系统导览与准备</option>
+            <option value="c">02.1 scdfe_c · 现场采集</option>
+            <option value="s">02.2 scdfe_s · 规约测试</option>
+            <option value="t">02.3 scdfe_t · 四遥转发</option>
+            <option value="workflow">03 联调与日志报文</option>
+            <option value="protocols">04 六种通信规约配置</option>
+            <option value="external-commands">05 外部接入与接口</option>
+            <option value="schema">06 数据库表结构与排障</option>
+            <option value="current-features">07 当前版本操作与验收</option>
+            <option value="client-connections">客户端连接详情</option>
+          </select>
+          <button type="button" id="manual-print" class="manual-icon-btn" title="打印手册" aria-label="打印手册">
+            <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 9V3h12v6"/>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
+              <rect x="6" y="14" width="12" height="7" rx="1"/>
+            </svg>
+          </button>
+          <a href="/manual-raw" target="_blank" rel="noopener" class="manual-icon-btn" title="在新标签页独立打开" aria-label="在新标签页独立打开">
+            <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 4h6v6"/>
+              <path d="M10 14 20 4"/>
+              <path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/>
+            </svg>
+          </a>
+        </div>
+      </div>
+      <div class="manual-stage">
+        <iframe id="manual-frame" class="manual-frame" src="/manual-raw" title="SCDFE 功能与使用说明"></iframe>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -18,6 +18,7 @@
     sbHide: '<svg class="ui-ico ui-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
     fsEnter: '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>',
     fsExit: '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>',
+    manual: '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></svg>',
   };
 
   // ==================== 1. 健康探活 ====================
@@ -1051,12 +1052,27 @@
   window.scadaTrackCommand = scadaTrackCommand;
   window.scadaOpenCmdk = openCmdk;
 
+  function mountManualButton() {
+    const tools = document.querySelector(".header-tools");
+    if (!tools || document.getElementById("ui-manual-btn")) return;
+    const link = document.createElement("a");
+    link.id = "ui-manual-btn";
+    link.className = "ui-manual-btn" + (location.pathname === "/manual" ? " is-active" : "");
+    link.href = "/manual";
+    link.title = "使用说明";
+    link.setAttribute("aria-label", "使用说明");
+    if (location.pathname === "/manual") link.setAttribute("aria-current", "page");
+    link.innerHTML = UI_ICONS.manual;
+    tools.append(link);
+  }
+
   function init() {
     syncFocusFromUrl();
     renderFocusChip();
     bindFocusWatchers();
     initWorkbenchLinks();
     mountCmdkTrigger();
+    mountManualButton();
     mountFullscreenButton();
     initAutoHideSidebar();
     refreshAlerts();

@@ -3907,10 +3907,12 @@ body.is-sidebar-peek .ui-sidebar-edge {
 .ui-sidebar-hide-btn,
 .ui-sidebar-toggle,
 .ui-prefs-trigger,
+.ui-manual-btn,
 .ui-fullscreen-btn {
   border-radius: var(--radius-pill) !important;
 }
 
+.ui-manual-btn,
 .ui-fullscreen-btn {
   order: 99;
   display: inline-flex;
@@ -3923,10 +3925,17 @@ body.is-sidebar-peek .ui-sidebar-edge {
   border: var(--border) !important;
   background: var(--bg-subtle) !important;
   color: var(--text-secondary) !important;
+  text-decoration: none !important;
   cursor: pointer;
   transition: border-color var(--ease), background var(--ease), color var(--ease), box-shadow var(--ease);
 }
 
+.ui-manual-btn {
+  order: 98;
+}
+
+.ui-manual-btn:hover,
+.ui-manual-btn.is-active,
 .ui-fullscreen-btn:hover,
 .ui-fullscreen-btn.is-active {
   border-color: var(--accent) !important;

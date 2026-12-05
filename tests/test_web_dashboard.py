@@ -123,6 +123,29 @@ class ThreeWebDashboardTests(unittest.TestCase):
                 for key in ("overall_score", "services", "s", "c", "t", "merged_events"):
                     self.assertIn(key, all_payload)
                 self.assertTrue(all_payload["services"][expected_component]["online"])
+
+                # 5. 使用说明站内集成路由（/manual + /manual-raw + 静态资产）
+                conn.request("GET", "/manual")
+                rm = conn.getresponse()
+                html_manual = rm.read().decode("utf-8")
+                self.assertEqual(rm.status, 200)
+                self.assertIn('id="manual-frame"', html_manual)
+                self.assertIn('src="/manual-raw"', html_manual)
+                self.assertIn('href="/manual"', html_manual)
+
+                conn.request("GET", "/manual-raw")
+                rmr = conn.getresponse()
+                raw_manual = rmr.read().decode("utf-8")
+                self.assertEqual(rmr.status, 200)
+                self.assertEqual(rmr.getheader("X-Frame-Options"), "SAMEORIGIN")
+                self.assertIn("frame-ancestors 'self'", rmr.getheader("Content-Security-Policy") or "")
+                self.assertIn("SCDFE 功能与使用说明", raw_manual)
+
+                for asset_path in ("/static/manual.css", "/static/manual.js"):
+                    conn.request("GET", asset_path)
+                    ra = conn.getresponse()
+                    ra.read()
+                    self.assertEqual(ra.status, 200, asset_path)
                 return data
             finally:
                 conn.close()
@@ -162,7 +185,10 @@ class ThreeWebDashboardTests(unittest.TestCase):
     def test_c_root_keeps_original_workbench_with_dashboard_first_in_sidebar(self):
         html = (ROOT / "scdfe_c" / "web" / "static" / "index.html").read_text(encoding="utf-8")
         self.assertIn('href="/dashboard"', html)
+        self.assertIn('href="/manual"', html)
         self.assertLess(html.index('href="/dashboard"'), html.index('data-resource="scdfe"'))
+        wb_js = (ROOT / "core" / "web_static" / "workbench.js").read_text(encoding="utf-8")
+        self.assertIn("ui-manual-btn", wb_js)
 
     def test_topbar_sibling_buttons_route_to_each_dashboard(self):
         js = (ROOT / "core" / "web_static" / "workbench.js").read_text(encoding="utf-8")

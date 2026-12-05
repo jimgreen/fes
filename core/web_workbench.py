@@ -16,7 +16,9 @@ ASSETS = {"workbench.css": "text/css; charset=utf-8",
           "workbench.js": "application/javascript; charset=utf-8",
           "log-browser.css": "text/css; charset=utf-8",
           "log-browser.js": "application/javascript; charset=utf-8",
-          "layout-resizer.js": "application/javascript; charset=utf-8"}
+          "layout-resizer.js": "application/javascript; charset=utf-8",
+          "manual.css": "text/css; charset=utf-8",
+          "manual.js": "application/javascript; charset=utf-8"}
 
 # 统一线宽（1.75px）的极简矢量导航图标，替代零散字符符号。
 NAV_ICONS = {
@@ -34,6 +36,7 @@ NAV_ICONS = {
     "⇶": '<svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M4 7h12m0 0-3-3m3 3-3 3M4 17h12m0 0-3-3m3 3-3 3M20 4v16"/></svg>',
     "◈": '<svg class="ui-nav-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg>',
     "❖": '<svg class="ui-nav-icon" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="12" rx="1.8"/><path d="M8 20h8M12 16v4"/><circle cx="7.5" cy="10" r="1.4"/><circle cx="12" cy="10" r="1.4"/><circle cx="16.5" cy="10" r="1.4"/></svg>',
+    "📖": '<svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></svg>',
 }
 
 
@@ -44,6 +47,7 @@ DASHBOARD_ALL_PAGE = ("dashboard-all.html", "/dashboard-all", "❖", "三端合�
 DASHBOARD_PAGE = ("dashboard.html", "/dashboard", "◈", "总览大屏", "当前端专属动态可视化大屏视图")
 POINT_TRENDS_PAGE = ("point-trends.html", "/point-trends", "∿", "采样管理", "管理实时曲线采样与历史")
 POINT_TRACE_PAGE = ("point-trace.html", "/point-trace", "⇶", "全链路对账", "C 采集与 T 转发四遥全链路实时对账")
+MANUAL_PAGE = ("manual.html", "/manual", "📖", "使用说明", "SCDFE 三端中文操作手册、规约配置与排障指南")
 
 S_PAGES = [
     ("运行管理", [
@@ -63,6 +67,9 @@ S_PAGES = [
     ]),
     ("通信测试", [
         ("test.html", "/test", "▧", "通信测试", "按 RTU 自动匹配规约、四遥、仿真激励、连接和日志"),
+    ]),
+    ("帮助与文档", [
+        MANUAL_PAGE,
     ]),
 ]
 S_TEST_SECTIONS = (
@@ -84,6 +91,9 @@ C_PAGES = [
     ]),
     ("数据与定义", [
         ("data", "/#data", "▦", "数据与定义", "通道、RTU 和四遥定义"),
+    ]),
+    ("帮助与文档", [
+        MANUAL_PAGE,
     ]),
 ]
 C_DATA_SECTIONS = (
@@ -107,6 +117,9 @@ T_PAGES = [
     ("数据与定义", [
         ("channels.html", "/channels", "▦", "通道数据", "维护转发通道、规约和监听参数"),
         ("points.html", "/points", "▥", "四遥数据", "按通道维护四遥点及源测点映射"),
+    ]),
+    ("帮助与文档", [
+        MANUAL_PAGE,
     ]),
 ]
 
