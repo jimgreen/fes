@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import threading
 
+from core.connection_policy import ConnectionGuard
 from core.iec104_values import binary_command_value, double_to_binary
 from core.iec104_protocol import IEC104ProtocolConfig, IEC104ProtocolError, parse_apdu
 from core.packet_trace import PacketTrace
@@ -98,14 +99,14 @@ class IEC104Server(PacketTrace):
     _STORE_RTU_PROJECTION = 'rtu_id,channel_id,channel_type'
     _STORE_DEFINITION_PROJECTION = (
         'channel_id,rtu_addr,ycbegin_addr,yxbegin_addr,ykbegin_addr,ytbegin_addr,'
-                'yx_data_type,yk_excute_type,yc_data_type,yt_excute_type,'
-        'k,w,t1,t2,t3,max_asdu_length'
+        'yx_data_type,yk_excute_type,yc_data_type,yt_excute_type,'
+        'k,w,t1,t2,t3,max_asdu_length,max_connections,ip_whitelist'
     )
 
     def __init__(self, *, ip='0.0.0.0', port=2404, common_address=1,
                  ycbegin_addr=0x4001, yxbegin_addr=1, ykbegin_addr=0x6001,
                  ytbegin_addr=0x6201, tick_rate_ms=100, select_timeout_ms=10000,
-                 max_connections=0, rtu_id=None, k=12, w=8, t1=15.0,
+                 max_connections=0, ip_whitelist='', rtu_id=None, k=12, w=8, t1=15.0,
                  t2=10.0, t3=20.0, max_asdu_length=249):
         _require_c104()
         if not isinstance(ip, str) or not ip:
@@ -135,10 +136,13 @@ class IEC104Server(PacketTrace):
         for kind, address in self.base.items():
             if not 1 <= address <= 0xFFFFFF:
                 raise ValueError(f'{kind} 起始地址必须在 1..0xffffff')
+        self._guard = ConnectionGuard(max_connections=max_connections, ip_whitelist=ip_whitelist)
+        self._user_connect_handler = None
         kwargs = dict(ip=ip, port=self.port, tick_rate_ms=self.tick_rate_ms,
                       select_timeout_ms=int(select_timeout_ms),
-                      max_connections=int(max_connections))
+                      max_connections=self._guard.max_connections)
         self._server = c104.Server(**kwargs)
+        self._server.on_admit(self._admit_connection)
         self._station = self._server.add_station(common_address=self.common_address)
         if self._station is None:
             raise IEC104ServerError(f'创建公共地址 {self.common_address} 失败')
@@ -160,7 +164,7 @@ class IEC104Server(PacketTrace):
             return field(row, name, default)
         kwargs.setdefault('rtu_id', value(channel, 'rtu_id'))
         kwargs.setdefault('common_address', value(definition, 'rtu_addr', 1))
-        for name in ('k', 'w', 't1', 't2', 't3', 'max_asdu_length'):
+        for name in ('k', 'w', 't1', 't2', 't3', 'max_asdu_length', 'max_connections', 'ip_whitelist'):
             if name not in kwargs and value(definition, name) is not None:
                 kwargs[name] = value(definition, name)
         for name in ('ycbegin_addr', 'yxbegin_addr', 'ykbegin_addr', 'ytbegin_addr'):
@@ -343,14 +347,39 @@ class IEC104Server(PacketTrace):
             self._connection_observer = None
         self._stop_connection_history()
 
+    def _admit_connection(self, server, peer):
+        """统一执行 IP 白名单、最大并发连接数上限及用户自定义准入回调。"""
+        allowed, reason, detail = self._guard.evaluate(peer, self.open_connection_count)
+        if not allowed:
+            self._business('IEC104拒绝客户端接入', 对端=str(peer), 原因=detail, 原因码=reason)
+            return False, reason, detail
+        handler = self._user_connect_handler
+        if handler is not None:
+            peer_ip = peer[0] if isinstance(peer, tuple) and peer else str(peer)
+            if not bool(handler(peer_ip)):
+                detail = f'来源 IP {peer_ip} 被自定义准入回调拒绝'
+                self._guard.record_external_reject(peer, 'connect_handler_rejected', detail)
+                self._business('IEC104拒绝客户端接入', 对端=str(peer), 原因=detail, 原因码='connect_handler_rejected')
+                return False, 'connect_handler_rejected', detail
+        return True, '', ''
+
+    def update_access_policy(self, *, max_connections=None, ip_whitelist=None):
+        """运行期热更新最大并发连接数与 IP 白名单，不中断既有合法连接。"""
+        self._guard.update(max_connections=max_connections, ip_whitelist=ip_whitelist)
+        self._server.max_connections = self._guard.max_connections
+
+    def connection_policy_snapshot(self):
+        """返回连接准入策略与拒绝统计快照。"""
+        snap = self._guard.snapshot()
+        snap['open_connections'] = self.open_connection_count
+        snap['active_connections'] = self.active_connection_count
+        return snap
+
     def set_connect_handler(self, handler: Callable[[str], bool]):
-        """设置连接准入回调；返回 False 会拒绝客户端连接。"""
+        """设置附加连接准入回调；返回 False 会拒绝客户端连接。"""
         if not callable(handler):
             raise TypeError('handler 必须可调用')
-
-        def callback(server: c104.Server, ip: str) -> bool:
-            return bool(handler(ip))
-        self._server.on_connect(callback)
+        self._user_connect_handler = handler
 
     def set_raw_handlers(self, *, on_receive=None, on_send=None):
         """设置原始 APDU 调试回调；回调参数为 bytes，不应在回调中阻塞。"""

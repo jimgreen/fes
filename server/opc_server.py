@@ -6,6 +6,7 @@ import threading
 from typing import Any, Callable, Iterable, Mapping
 
 from .point_store import PointStore, coerce_value
+from core.connection_policy import ConnectionGuard
 from core.packet_trace import PacketTrace, trace_stream_server_loop
 
 try:
@@ -30,6 +31,7 @@ class OpcUaServer(PacketTrace):
     def __init__(self, *, bind_ip="127.0.0.1", port=4840, endpoint_path="/scada/server/",
                  namespace_uri="urn:scada:server", device_name="SCADA OPC UA Server",
                  points: Iterable[Mapping[str, Any]] | None = None, simulation=False,
+                 max_connections=0, ip_whitelist="",
                  on_log: Callable[[str, str], Any] | None = None):
         self.bind_ip = str(bind_ip)
         self.port = int(port)
@@ -37,6 +39,9 @@ class OpcUaServer(PacketTrace):
         self.namespace_uri = str(namespace_uri)
         self.device_name = str(device_name)
         self.simulation = bool(simulation)
+        self._guard = ConnectionGuard(max_connections=max_connections, ip_whitelist=ip_whitelist)
+        self._conn_lock = threading.Lock()
+        self._active_connections = 0
         self.point_store = PointStore(points)
         if not points and self.simulation:
             self.point_store.ensure_defaults()
@@ -61,7 +66,34 @@ class OpcUaServer(PacketTrace):
 
     @property
     def connections(self):
-        return 0
+        with self._conn_lock:
+            return int(self._active_connections)
+
+    @property
+    def open_connection_count(self):
+        return self.connections
+
+    def update_access_policy(self, *, max_connections=None, ip_whitelist=None):
+        """运行期热更新最大并发连接数与 IP 白名单，不中断既有合法连接。"""
+        self._guard.update(max_connections=max_connections, ip_whitelist=ip_whitelist)
+
+    def connection_policy_snapshot(self):
+        """返回连接准入策略与拒绝统计快照。"""
+        snap = self._guard.snapshot()
+        snap["open_connections"] = self.connections
+        return snap
+
+    def _on_client_accept(self, _peer):
+        with self._conn_lock:
+            self._active_connections += 1
+
+    def _on_client_close(self, _peer):
+        with self._conn_lock:
+            self._active_connections = max(0, self._active_connections - 1)
+
+    def _on_client_reject(self, peer, reason, detail):
+        self._business("OPC UA拒绝客户端接入", 端点=self.endpoint, 对端=str(peer), 原因=detail, 原因码=reason)
+        self._log("WARNING", f"OPC UA 拒绝客户端接入 {peer}：{detail}")
 
     def _log(self, level, message):
         if self._on_log:
@@ -104,7 +136,16 @@ class OpcUaServer(PacketTrace):
     def _run(self):
         try:
             self._loop = asyncio.new_event_loop()
-            trace_stream_server_loop(self._loop, self._packet, self._start_connection_history())
+            trace_stream_server_loop(
+                self._loop,
+                self._packet,
+                self._start_connection_history(),
+                guard=self._guard,
+                count_getter=lambda: self.connections,
+                on_accept=self._on_client_accept,
+                on_reject=self._on_client_reject,
+                on_close=self._on_client_close,
+            )
             asyncio.set_event_loop(self._loop)
             self._loop.run_until_complete(self._start_async())
             self._ready.set()

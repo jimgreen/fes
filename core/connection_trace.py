@@ -39,6 +39,10 @@ class ConnectionObserver:
                     self.history.state(ident,'unknown','队列溢出后连接状态待确认')
                 continue
             at = stamp/1000
+            if kind == 14:
+                reason = data.decode('utf8', 'replace') if data else '连接被策略拒绝'
+                self.history.reject(self.metadata, peer, self.local, reason, at)
+                continue
             if key not in self.sessions:
                 self.sessions[key] = self.history.open(self.metadata,peer,self.local,at)
                 if kind != 10:
@@ -123,6 +127,78 @@ class ObservedTransport:
 
     def writelines(self, lines):
         self.write(b''.join(lines))
+
+
+def guard_protocol(
+    protocol,
+    guard=None,
+    *,
+    count_getter=None,
+    history=None,
+    on_accept=None,
+    on_reject=None,
+    on_close=None,
+):
+    """在 asyncio 协议层前置连接准入守卫，并可选叠加连接历史观察。"""
+    if history is not None:
+        protocol = observe_protocol(protocol, *history)
+    if guard is None and on_accept is None and on_reject is None and on_close is None:
+        return protocol
+    made, received, lost = protocol.connection_made, protocol.data_received, protocol.connection_lost
+    rejected = False
+    accepted = False
+    peer_saved = None
+
+    def connection_made(transport):
+        nonlocal rejected, accepted, peer_saved
+        peer = transport.get_extra_info('peername')
+        local = transport.get_extra_info('sockname')
+        peer_saved = peer
+        if guard is not None:
+            current = int(count_getter()) if callable(count_getter) else 0
+            allowed, reason, detail = guard.evaluate(peer, current)
+            if not allowed:
+                rejected = True
+                if history is not None:
+                    journal_obj, metadata = history
+                    journal_obj.reject(metadata, peer, local, detail)
+                if callable(on_reject):
+                    try:
+                        on_reject(peer, reason, detail)
+                    except Exception:
+                        LOG.exception('连接拒绝回调执行失败')
+                transport.close()
+                return None
+        accepted = True
+        if callable(on_accept):
+            try:
+                on_accept(peer)
+            except Exception:
+                LOG.exception('连接接入回调执行失败')
+        return made(transport)
+
+    def data_received(data):
+        if rejected:
+            return None
+        return received(data)
+
+    def connection_lost(exc):
+        nonlocal accepted
+        if rejected:
+            return None
+        if accepted:
+            accepted = False
+            if callable(on_close):
+                try:
+                    on_close(peer_saved)
+                except Exception:
+                    LOG.exception('连接关闭回调执行失败')
+        return lost(exc)
+
+    protocol.connection_made = connection_made
+    protocol.data_received = data_received
+    protocol.connection_lost = connection_lost
+    return protocol
 
 
 def observe_protocol(protocol, history, metadata):

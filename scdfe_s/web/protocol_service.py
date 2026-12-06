@@ -20,6 +20,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any
+from core.connection_policy import parse_ip_whitelist, parse_max_connections
 from core.packet_trace import service_packet_recorder
 from core.runtime_status import RuntimeStatusStore, now_ms, state_for
 from core.network_endpoint import network_endpoint
@@ -290,6 +291,27 @@ class ProtocolService:
             updated = self._validate_config(updated)
             previous = {**self._config, "_overrides": sorted(self._configured_fields)}
             candidate = {**updated, "_overrides": sorted(self._configured_fields | values.keys())}
+            changed_keys = {k for k, v in updated.items() if self._config.get(k) != v}
+            if (
+                self._engine is not None
+                and self.running
+                and changed_keys
+                and changed_keys.issubset({"max_connections", "ip_whitelist"})
+                and hasattr(self._engine, "update_access_policy")
+            ):
+                # 仅调整连接上限或 IP 白名单时热更新，不中断既有客户端连接。
+                write_config(self.config_path, candidate)
+                self._adopt_config(candidate)
+                self._engine.update_access_policy(
+                    max_connections=updated.get("max_connections", 0),
+                    ip_whitelist=updated.get("ip_whitelist", ""),
+                )
+                self._record(
+                    "INFO",
+                    f"已热更新 {self.LABEL} 连接安全策略 最大连接数={updated.get('max_connections', 0)} "
+                    f"IP白名单={updated.get('ip_whitelist') or '不限制'}",
+                )
+                return self.config()
             result = apply_config(self, previous, candidate, self._adopt_config, ProtocolServiceError,
                                   active=self._engine is not None)
             if candidate != previous:
@@ -337,7 +359,12 @@ class ProtocolService:
         mappings = simulator_mappings(self.store, rtu_id, config['unit_id'])
         if not mappings:
             return None  # Keep the standalone raw-register test mode.
-        options = dict(host=config['bind_ip'], port=config['listen_port']) if tcp else dict(
+        options = dict(
+            host=config['bind_ip'],
+            port=config['listen_port'],
+            max_connections=config.get('max_connections', 0),
+            ip_whitelist=config.get('ip_whitelist', ''),
+        ) if tcp else dict(
             serial=config['serial_port'], baudrate=config['baudrate'], bytesize=config['bytesize'],
             parity=config['parity'], stopbits=config['stopbits'], timeout=config['response_timeout'])
         return ModbusMappedServer(store=self.store, rtu_id=rtu_id, points=mappings,
@@ -441,6 +468,10 @@ class ProtocolService:
             "config": item.get("config", {}),
             "connections": item.get("connections", []),
             "open_connections": item.get("open_connections", 0),
+            "max_connections": item.get("max_connections", 0),
+            "ip_whitelist": item.get("ip_whitelist", ""),
+            "rejected_connections": item.get("rejected_connections", 0),
+            "access_policy": item.get("access_policy", {}),
             "point_count": item.get("point_count", 0),
             "engine": item.get("diagnostic", {}),
         }
@@ -525,6 +556,19 @@ class ProtocolService:
             connection_count = int(getattr(engine, "connections", 0)) if engine else 0
             config = self.config() if resolved_config is None else resolved_config
             rtu_id = config.get("effective_rtu_id")
+            policy = (
+                engine.connection_policy_snapshot()
+                if engine is not None and hasattr(engine, "connection_policy_snapshot")
+                else {
+                    "max_connections": int(config.get("max_connections") or 0),
+                    "ip_whitelist": str(config.get("ip_whitelist") or ""),
+                    "whitelist_enabled": bool(config.get("ip_whitelist")),
+                    "rejected_total": 0,
+                    "rejected_ip": 0,
+                    "rejected_limit": 0,
+                    "recent_rejects": [],
+                }
+            )
             item = {
                 "protocol": self.PROTOCOL,
                 "label": self.LABEL,
@@ -538,6 +582,10 @@ class ProtocolService:
                 isinstance(getattr(engine, "error", None), BaseException) else self._last_error,
                 "connections": list(self._connections),
                 "open_connections": connection_count,
+                "max_connections": int(policy.get("max_connections") or 0),
+                "ip_whitelist": str(policy.get("ip_whitelist") or ""),
+                "rejected_connections": int(policy.get("rejected_total") or 0),
+                "access_policy": policy,
                 # Status is polled frequently by the Web page.  The monitor
                 # supplies one aggregate count for all RTUs so this service
                 # does not open and query SQLite once per channel.
@@ -822,6 +870,7 @@ class ModbusTcpService(ProtocolService):
         "rtu_id": None, "mode": "master", "bind_ip": "127.0.0.1", "listen_port": 1502,
         "remote_host": "127.0.0.1", "remote_port": 502, "unit_id": 1, "response_timeout": 3.0,
         "connect_timeout": 3.0, "retry_count": 0, "keep_alive": 1,
+        "max_connections": 0, "ip_whitelist": "",
     }
 
     def _validate_config(self, values):
@@ -841,6 +890,11 @@ class ModbusTcpService(ProtocolService):
         config["keep_alive"] = _boolean(config.get("keep_alive", 1), "keep_alive")
         config["bind_ip"] = str(config.get("bind_ip", "127.0.0.1"))
         config["remote_host"] = str(config.get("remote_host", "127.0.0.1"))
+        try:
+            config["max_connections"] = parse_max_connections(config.get("max_connections", 0))
+            config["ip_whitelist"], _ = parse_ip_whitelist(config.get("ip_whitelist", ""))
+        except ValueError as exc:
+            raise ProtocolServiceError(str(exc)) from exc
         return config
 
     def _server_context(self, unit_id):
@@ -859,7 +913,12 @@ class ModbusTcpService(ProtocolService):
             mapped = self._mapped_modbus_server(config, tcp=True)
             if mapped is not None:
                 return mapped
-            return ModbusTcpServer(host=config["bind_ip"], port=config["listen_port"], unit_id=config["unit_id"], context=self._server_context(config["unit_id"]), points=self.points(), log=self._record)
+            return ModbusTcpServer(
+                host=config["bind_ip"], port=config["listen_port"], unit_id=config["unit_id"],
+                context=self._server_context(config["unit_id"]), points=self.points(),
+                max_connections=config["max_connections"], ip_whitelist=config["ip_whitelist"],
+                log=self._record,
+            )
         rtu_id = self.config().get("effective_rtu_id")
         options = dict(unit_id=config["unit_id"], timeout=config["response_timeout"],
                        connect_timeout=config["connect_timeout"], retry_count=config["retry_count"],
@@ -903,6 +962,7 @@ class ModbusTcpServerService(ModbusTcpService):
         "rtu_id": None, "mode": "server", "bind_ip": "127.0.0.1", "listen_port": 1502,
         "remote_host": "127.0.0.1", "remote_port": 502, "unit_id": 1, "response_timeout": 3.0,
         "connect_timeout": 3.0, "retry_count": 0, "keep_alive": 1,
+        "max_connections": 0, "ip_whitelist": "",
     }
 
 
@@ -1234,7 +1294,7 @@ class OpcServerService(StandaloneServerService):
     DEFAULT_CONFIG = {
         "rtu_id": None, "mode": "server", "simulation": 1, "bind_ip": "127.0.0.1",
         "port": 4840, "endpoint_path": "/scada/server/", "namespace_uri": "urn:scada:server",
-        "device_name": "SCADA OPC UA Server",
+        "device_name": "SCADA OPC UA Server", "max_connections": 0, "ip_whitelist": "",
     }
 
     def _validate_config(self, values):
@@ -1246,13 +1306,20 @@ class OpcServerService(StandaloneServerService):
         for key in ("endpoint_path", "namespace_uri", "device_name"):
             config[key] = str(config.get(key, self.DEFAULT_CONFIG[key]))
         config["simulation"] = _boolean(config.get("simulation", 1), "simulation")
+        try:
+            config["max_connections"] = parse_max_connections(config.get("max_connections", 0))
+            config["ip_whitelist"], _ = parse_ip_whitelist(config.get("ip_whitelist", ""))
+        except ValueError as exc:
+            raise ProtocolServiceError(str(exc)) from exc
         return config
 
     def _build_server(self, config, points):
         cls = OpcUaServerSimulator if config.get("simulation") else OpcUaServer
         return cls(bind_ip=config["bind_ip"], port=config["port"], endpoint_path=config["endpoint_path"],
                    namespace_uri=config["namespace_uri"], device_name=config["device_name"],
-                   points=points, simulation=bool(config.get("simulation")), on_log=self._record)
+                   points=points, simulation=bool(config.get("simulation")),
+                   max_connections=config["max_connections"], ip_whitelist=config["ip_whitelist"],
+                   on_log=self._record)
 
 
 class BacnetServerService(StandaloneServerService):
@@ -1263,6 +1330,7 @@ class BacnetServerService(StandaloneServerService):
     DEFAULT_CONFIG = {
         "rtu_id": None, "mode": "server", "simulation": 1, "bind_ip": "127.0.0.1",
         "bind_port": 47808, "device_id": 1001, "device_name": "SCADA BACnet Server",
+        "max_connections": 0, "ip_whitelist": "",
     }
 
     def _validate_config(self, values):
@@ -1276,12 +1344,18 @@ class BacnetServerService(StandaloneServerService):
             raise ProtocolServiceError("device_id 超出 BACnet 范围")
         config["device_name"] = str(config.get("device_name", self.DEFAULT_CONFIG["device_name"]))
         config["simulation"] = _boolean(config.get("simulation", 1), "simulation")
+        try:
+            config["max_connections"] = parse_max_connections(config.get("max_connections", 0))
+            config["ip_whitelist"], _ = parse_ip_whitelist(config.get("ip_whitelist", ""))
+        except ValueError as exc:
+            raise ProtocolServiceError(str(exc)) from exc
         return config
 
     def _build_server(self, config, points):
         cls = BacnetServerSimulator if config.get("simulation") else BacnetServer
         return cls(bind_ip=config["bind_ip"], bind_port=config["bind_port"], device_id=config["device_id"],
                    device_name=config["device_name"], points=points, simulation=bool(config.get("simulation")),
+                   max_connections=config["max_connections"], ip_whitelist=config["ip_whitelist"],
                    on_log=self._record)
 
 

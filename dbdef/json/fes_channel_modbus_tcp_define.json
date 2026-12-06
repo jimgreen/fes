@@ -82,6 +82,51 @@
       "disp_type": "单选菜单",
       "disp_menu": "二值判断",
       "default": 1
+    },
+    {
+      "chn_name": "备用远端主机",
+      "eng_name": "backup_host",
+      "primary_key": false,
+      "data_type": "str",
+      "disp_type": "STRING",
+      "disp_menu": "",
+      "default": ""
+    },
+    {
+      "chn_name": "备用远端端口",
+      "eng_name": "backup_port",
+      "primary_key": false,
+      "data_type": "int",
+      "disp_type": "INT",
+      "disp_menu": "",
+      "default": 0
+    },
+    {
+      "chn_name": "故障切换阈值（次）",
+      "eng_name": "failover_threshold",
+      "primary_key": false,
+      "data_type": "int",
+      "disp_type": "INT",
+      "disp_menu": "",
+      "default": 2
+    },
+    {
+      "chn_name": "最大连接数（0=不限）",
+      "eng_name": "max_connections",
+      "primary_key": false,
+      "data_type": "int",
+      "disp_type": "INT",
+      "disp_menu": "",
+      "default": 0
+    },
+    {
+      "chn_name": "IP 白名单（逗号/CIDR）",
+      "eng_name": "ip_whitelist",
+      "primary_key": false,
+      "data_type": "str",
+      "disp_type": "STRING",
+      "disp_menu": "",
+      "default": ""
     }
   ],
   "unique_keys": [

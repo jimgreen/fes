@@ -2382,9 +2382,27 @@ async function loadScdfe() {
         : "");
     function endpointCell(row) {
       const endpoint = row.endpoint;
-      if (!endpoint) return ["can", "modbus-rtu"].includes(row.channel_type) ? "不适用" : "—";
-      const host = String(endpoint.host);
-      const address = (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host) + ":" + endpoint.port;
+      const fo = row.failover;
+      if (!endpoint && !fo?.primary_endpoint) return ["can", "modbus-rtu"].includes(row.channel_type) ? "不适用" : "—";
+      const address = fo?.enabled && fo.active_endpoint
+        ? fo.active_endpoint
+        : (() => {
+            const host = String(endpoint.host);
+            return (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host) + ":" + endpoint.port;
+          })();
+      if (fo?.enabled) {
+        const isBackup = fo.active_role === "backup";
+        const badgeCls = isBackup ? "scada-badge-warn" : "scada-badge-ok";
+        const roleText = isBackup ? "备" : "主";
+        const peerLabel = isBackup ? ("主 " + (fo.primary_endpoint || "—")) : ("备 " + (fo.backup_endpoint || "—"));
+        const pendingTag = fo.pending_switch ? " · 切换中" : (fo.switch_count > 0 ? (" · 切" + fo.switch_count + "次") : "");
+        return (
+          '<span class="scada-badge ' + badgeCls + '">' + roleText + '</span> ' +
+          '<span class="mono">' + esc(address) + '</span>' +
+          '<button type="button" class="scada-copy-btn" data-copy="' + esc(address) + '" title="复制当前活动地址">复制</button>' +
+          '<span class="cell-sub" title="' + esc(fo.switch_reason || peerLabel) + '">' + esc(peerLabel + pendingTag) + '</span>'
+        );
+      }
       return (
         '<span class="mono">' + esc(address) + '</span>' +
         '<button type="button" class="scada-copy-btn" data-copy="' + esc(address) + '" title="复制地址">复制</button>' +
@@ -2456,7 +2474,15 @@ async function loadScdfe() {
           "</button></td>" +
           '<td class="sticky-actions"><button class="row-button" data-thread-log="' +
           esc(row.rtu_id) +
-          '">日志</button><button class="row-button" data-thread-enable="' +
+          '">日志</button>' +
+          (row.failover?.enabled
+            ? '<button class="row-button" data-thread-switch="' +
+              index +
+              '" title="手动切换主备 IP">' +
+              (row.failover.active_role === "backup" ? "切主" : "切备") +
+              "</button>"
+            : "") +
+          '<button class="row-button" data-thread-enable="' +
           index +
           '">' +
           (row.process_enable === 1 ? "停用" : "启用") +
@@ -2517,17 +2543,46 @@ async function controlRtu(row, action, button) {
     button.disabled = false;
   }
 }
+async function switchRtuEndpoint(row, button) {
+  const fo = row.failover;
+  if (!fo?.enabled) return toast("该通道未配置备用 IP", true);
+  const target = fo.active_role === "backup" ? "primary" : "backup";
+  const targetLabel = target === "backup" ? "备 IP" : "主 IP";
+  const targetAddr = target === "backup" ? fo.backup_endpoint : fo.primary_endpoint;
+  if (
+    !(await window.scadaConfirm(
+      "确认将 RTU " + row.rtu_id + " 手动切换至" + targetLabel + "（" + (targetAddr || "—") + "）？切换会断开当前链路并重连目标地址。",
+      { title: "确认切换" + targetLabel, confirmText: "确认切换", danger: true },
+    ))
+  )
+    return;
+  button.disabled = true;
+  try {
+    await api("/api/scdfe_c/rtus/" + encodeURIComponent(row.rtu_id) + "/switch-endpoint", {
+      method: "POST",
+      body: JSON.stringify({ target, reason: "Web人工切换至" + targetLabel }),
+    });
+    toast("已下发切至" + targetLabel + "指令，等待通信线程重连");
+    await loadScdfe();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
 $("#scdfe-rtus").onclick = (event) => {
   const button = event.target.closest("button");
   if (!button) return;
   if (button.hasAttribute("data-thread-log"))
     return openRtuLogs(button.dataset.threadLog);
   const index = Number(
-    button.dataset.threadDetail ?? button.dataset.threadEnable,
+    button.dataset.threadDetail ?? button.dataset.threadEnable ?? button.dataset.threadSwitch,
   );
   if (!Number.isInteger(index) || !monitor.rows[index]) return;
   if (button.hasAttribute("data-thread-detail"))
     return openDetails(monitor.rows[index], "rtus");
+  if (button.hasAttribute("data-thread-switch"))
+    return switchRtuEndpoint(monitor.rows[index], button);
   if (button.hasAttribute("data-thread-enable"))
     return controlRtu(monitor.rows[index], "enable", button);
 };

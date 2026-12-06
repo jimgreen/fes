@@ -57,4 +57,24 @@ class fes_channel_bacnet_define:
         metadata={'chn_name': '远端端口', 'eng_name': 'remote_port', 'primary_key': False, 'data_type': 'int', 'disp_type': 'INT', 'disp_menu': '', 'default': 47808},
     )
 
+    backup_host: Optional[str] = field(
+        default='',
+        metadata={'chn_name': '备用远端主机', 'eng_name': 'backup_host', 'primary_key': False, 'data_type': 'str', 'disp_type': 'STRING', 'disp_menu': '', 'default': ''},
+    )
+
+    backup_port: Optional[int] = field(
+        default=0,
+        metadata={'chn_name': '备用远端端口', 'eng_name': 'backup_port', 'primary_key': False, 'data_type': 'int', 'disp_type': 'INT', 'disp_menu': '', 'default': 0},
+    )
+
+    failover_threshold: Optional[int] = field(
+        default=2,
+        metadata={'chn_name': '故障切换阈值（次）', 'eng_name': 'failover_threshold', 'primary_key': False, 'data_type': 'int', 'disp_type': 'INT', 'disp_menu': '', 'default': 2},
+    )
+
+    ip_whitelist: Optional[str] = field(
+        default='',
+        metadata={'chn_name': 'IP 白名单（逗号/CIDR）', 'eng_name': 'ip_whitelist', 'primary_key': False, 'data_type': 'str', 'disp_type': 'STRING', 'disp_menu': '', 'default': ''},
+    )
+
 __all__ = ['fes_channel_bacnet_define']

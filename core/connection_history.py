@@ -109,6 +109,20 @@ class ConnectionJournal:
         self.put('open', ident, dict(metadata), endpoint(peer), endpoint(local), at or time.time())
         return ident
 
+    def reject(self, metadata, peer, local, reason, at=None):
+        """记录被连接策略（IP 白名单或并发上限）拒绝的接入尝试。"""
+        ident = uuid.uuid4().hex
+        self.put(
+            'reject',
+            ident,
+            dict(metadata),
+            endpoint(peer),
+            endpoint(local),
+            str(reason or '连接被策略拒绝'),
+            at or time.time(),
+        )
+        return ident
+
     def event(self, ident, kind, summary, direction='', data=None, at=None):
         self.put('event', ident, at or time.time(), kind, direction, str(summary),
                  None if data is None else bytes(data))
@@ -269,6 +283,21 @@ class ConnectionJournal:
                          meta.get('rtu_id'),peer,local,'connected',at,at,at,int(self._policy_values[ident])))
             con.execute('INSERT INTO connection_event(session_id,time,kind,direction,summary) VALUES(?,?,?,?,?)',
                         (ident,at,'log','',f'客户端接入 {peer} → {local}'))
+        elif operation == 'reject':
+            ident, meta, peer, local, reason, at = args
+            con.execute(
+                'INSERT INTO connection_session '
+                '(id,owner,service,protocol,channel_id,rtu_id,peer,local,state,opened,updated,closed,heartbeat,packet_recording) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (
+                    ident, self.owner, meta['service'], meta['protocol'], meta.get('channel_id'),
+                    meta.get('rtu_id'), peer, local, 'rejected', at, at, at, at, 0,
+                ),
+            )
+            con.execute(
+                'INSERT INTO connection_event(session_id,time,kind,direction,summary) VALUES(?,?,?,?,?)',
+                (ident, at, 'log', '', f'拒绝客户端接入 {peer} → {local}：{reason}'),
+            )
         elif operation == 'state':
             ident, state, reason, at = args
             con.execute('UPDATE connection_session SET state=?,updated=?,closed=? WHERE id=?',
@@ -376,8 +405,8 @@ def read_history(db_path, component, ident=None, *, events=False, query=None):
     channel = integer('channel_id', 0, 0, 2147483647)
     rtu = integer('rtu_id', 0, 0, 2147483647)
     state = query.get('state','')
-    if state not in ('','open','closed'):
-        raise ValueError('state 必须是 open 或 closed')
+    if state not in ('','open','closed','rejected'):
+        raise ValueError('state 必须是 open、closed 或 rejected')
     empty = {'items':[], 'total':0, 'writers':[], 'retention':'每连接最近10000条记录；离线历史保留7天'}
     if not path.exists():
         return None if ident else empty
@@ -419,8 +448,12 @@ def read_history(db_path, component, ident=None, *, events=False, query=None):
             where += ' AND channel_id=?'; values.append(channel)
         if rtu:
             where += ' AND rtu_id=?'; values.append(rtu)
-        if state:
-            where += ' AND closed IS '+('NOT NULL' if state=='closed' else 'NULL')
+        if state == 'open':
+            where += ' AND closed IS NULL'
+        elif state == 'closed':
+            where += " AND closed IS NOT NULL AND state != 'rejected'"
+        elif state == 'rejected':
+            where += " AND state = 'rejected'"
         rows = [dict(row) for row in con.execute('SELECT * FROM connection_session WHERE '+where+
                                                ' ORDER BY opened DESC,id DESC LIMIT ? OFFSET ?',values+[limit,offset])]
         for row in rows:

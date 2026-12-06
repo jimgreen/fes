@@ -1183,6 +1183,8 @@
     ["帮助与文档", "Help & Docs", "Справка и доки"],
     ["打印手册", "Print Manual", "Печать руководства"],
     ["在新标签页独立打开", "Open in New Tab", "Открыть в новой вкладке"],
+    ["下载离线 HTML 说明书", "Download Offline HTML Manual", "Скачать HTML-руководство"],
+    ["下载 A4 版式 PDF 说明书", "Download A4 PDF Manual", "Скачать PDF-руководство (A4)"],
   ];
 
   for (const [zh, en, ru] of PHRASES) {

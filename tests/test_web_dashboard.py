@@ -132,6 +132,8 @@ class ThreeWebDashboardTests(unittest.TestCase):
                 self.assertIn('id="manual-frame"', html_manual)
                 self.assertIn('src="/manual-raw"', html_manual)
                 self.assertIn('href="/manual"', html_manual)
+                self.assertIn('href="/manual-download?format=html"', html_manual)
+                self.assertIn('href="/manual-download?format=pdf"', html_manual)
 
                 conn.request("GET", "/manual-raw")
                 rmr = conn.getresponse()
@@ -140,6 +142,23 @@ class ThreeWebDashboardTests(unittest.TestCase):
                 self.assertEqual(rmr.getheader("X-Frame-Options"), "SAMEORIGIN")
                 self.assertIn("frame-ancestors 'self'", rmr.getheader("Content-Security-Policy") or "")
                 self.assertIn("SCDFE 功能与使用说明", raw_manual)
+
+                conn.request("GET", "/manual-download?format=html")
+                rdh = conn.getresponse()
+                dl_html = rdh.read().decode("utf-8")
+                self.assertEqual(rdh.status, 200)
+                self.assertIn("attachment;", rdh.getheader("Content-Disposition") or "")
+                self.assertIn("scdfe_usage_guide.html", rdh.getheader("Content-Disposition") or "")
+                self.assertIn("SCDFE 功能与使用说明", dl_html)
+
+                conn.request("GET", "/manual-download?format=pdf")
+                rdp = conn.getresponse()
+                dl_pdf = rdp.read()
+                self.assertEqual(rdp.status, 200)
+                self.assertEqual((rdp.getheader("Content-Type") or "").split(";", 1)[0].strip(), "application/pdf")
+                self.assertIn("scdfe_usage_guide_A4.pdf", rdp.getheader("Content-Disposition") or "")
+                self.assertTrue(dl_pdf.startswith(b"%PDF-"))
+                self.assertIn(b"/MediaBox [0 0 594.95996 841.91998]", dl_pdf)
 
                 for asset_path in ("/static/manual.css", "/static/manual.js"):
                     conn.request("GET", asset_path)

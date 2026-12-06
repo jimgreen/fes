@@ -35,7 +35,10 @@ def plan(con, catalog):
     from core.iec104_soe import TABLES as SOE_TABLES
     from core.monitor_changes import TABLES as MONITOR_TABLES
     from core.command_trace import TABLES as COMMAND_TRACE_TABLES
-    internal_tables = SOE_TABLES | MONITOR_TABLES | COMMAND_TRACE_TABLES | RTDB_METADATA_TABLES
+    internal_tables = (
+        SOE_TABLES | MONITOR_TABLES | COMMAND_TRACE_TABLES | RTDB_METADATA_TABLES
+        | {'_scada_channel_failover'}
+    )
     tables = {r[1]:r[4] for r in con.execute('PRAGMA main.table_list')
               if r[2]=='table' and not r[1].startswith('sqlite_') and r[1] not in internal_tables}
     legacy = set(OLD).issubset(tables) and NEW not in tables

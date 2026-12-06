@@ -57,4 +57,14 @@ class fes_channel_opc_define:
         metadata={'chn_name': 'OPC实例名', 'eng_name': 'opc_name', 'primary_key': False, 'data_type': 'str', 'disp_type': 'STRING', 'disp_menu': ''},
     )
 
+    max_connections: Optional[int] = field(
+        default=0,
+        metadata={'chn_name': '最大连接数（0=不限）', 'eng_name': 'max_connections', 'primary_key': False, 'data_type': 'int', 'disp_type': 'INT', 'disp_menu': '', 'default': 0},
+    )
+
+    ip_whitelist: Optional[str] = field(
+        default='',
+        metadata={'chn_name': 'IP 白名单（逗号/CIDR）', 'eng_name': 'ip_whitelist', 'primary_key': False, 'data_type': 'str', 'disp_type': 'STRING', 'disp_menu': '', 'default': ''},
+    )
+
 __all__ = ['fes_channel_opc_define']

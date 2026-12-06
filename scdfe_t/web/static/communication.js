@@ -43,12 +43,18 @@
         const cid = encodeURIComponent(x.channel_id);
         const counts = [runtime.rx_count ?? 0, runtime.tx_count ?? 0, runtime.error_count ?? 0].join(" / ");
         const diagnostic = runtime.diagnostic || {};
+        const openConn = Number(diagnostic.open_connections ?? 0);
+        const maxConn = Number(diagnostic.max_connections ?? x.max_connections ?? 0);
+        const rejConn = Number(diagnostic.rejected_connections ?? 0);
+        const wlText = String(diagnostic.ip_whitelist ?? x.ip_whitelist ?? "").trim();
+        const connQuota = `${openConn}/${maxConn > 0 ? maxConn : "不限"}${rejConn > 0 ? ` · 拒${rejConn}` : ""}`;
+        const connTip = wlText ? `白名单: ${wlText}` : "白名单: 不限";
         const diagnosticText = Object.keys(diagnostic).length ? `诊断 ${Object.keys(diagnostic).length} 项` : "—";
         const error = runtime.last_error || runtime.process_error || x.process_error || "—";
         const ctlBtn = isRunning
           ? `<button type="button" class="danger" data-trans-action="stop" data-id="${esc(x.channel_id)}" data-name="${esc(x.name || "")}">停止</button>`
           : `<button type="button" data-trans-action="start" data-id="${esc(x.channel_id)}" data-name="${esc(x.name || "")}">启动</button>`;
-return `<tr><td>${esc(x.channel_id)} · ${esc(x.name)}</td><td>${esc(x.protocol)}</td><td>${esc(x.bind_host)}:${esc(x.bind_port)}</td><td><span class="status-badge ${isRunning ? "running" : isError ? "error" : ""}">${esc(state)}</span>${pid ? `<small class="cell-sub mono">PID ${esc(pid)}</small>` : ""}</td><td>${esc(runtime.connection_state || "未知")}</td><td>${esc(x.scan_interval_ms)} ms</td><td class="mono">${esc(counts)}</td><td>${esc(clock(runtime.process_heartbeat_time || x.process_heartbeat_time))}</td><td title="${esc(JSON.stringify(diagnostic))}"><span>${esc(diagnosticText)}</span><small class="cell-sub">${esc(error)}</small></td><td class="actions">${ctlBtn}<a href="/connections?channel_id=${cid}">连接</a><a href="/points?channel_id=${cid}">四遥</a><a href="/logs?channel_id=${cid}">日志</a></td></tr>`;
+return `<tr><td>${esc(x.channel_id)} · ${esc(x.name)}</td><td>${esc(x.protocol)}</td><td>${esc(x.bind_host)}:${esc(x.bind_port)}</td><td><span class="status-badge ${isRunning ? "running" : isError ? "error" : ""}">${esc(state)}</span>${pid ? `<small class="cell-sub mono">PID ${esc(pid)}</small>` : ""}</td><td title="${esc(connTip)}"><span>${esc(runtime.connection_state || "未知")}</span><small class="cell-sub mono">${esc(connQuota)}</small></td><td>${esc(x.scan_interval_ms)} ms</td><td class="mono">${esc(counts)}</td><td>${esc(clock(runtime.process_heartbeat_time || x.process_heartbeat_time))}</td><td title="${esc(JSON.stringify(diagnostic))}"><span>${esc(diagnosticText)}</span><small class="cell-sub">${esc(error)}</small></td><td class="actions">${ctlBtn}<a href="/connections?channel_id=${cid}">连接</a><a href="/points?channel_id=${cid}">四遥</a><a href="/logs?channel_id=${cid}">日志</a></td></tr>`;
       }).join("") || '<tr><td colspan="10" class="muted">暂无转发通道</td></tr>';
       if (lastMarkup !== markup) {
         const body = $("#communication-rows"), keys = rows.map(x => String(x.channel_id)).join(',');

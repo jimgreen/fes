@@ -234,23 +234,41 @@ def trace_stream_protocol(protocol, trace):
     return protocol
 
 
-def trace_stream_server_loop(loop, trace, history=None):
+def trace_stream_server_loop(
+    loop,
+    trace,
+    history=None,
+    *,
+    guard=None,
+    count_getter=None,
+    on_accept=None,
+    on_reject=None,
+    on_close=None,
+):
     """Install a protocol factory wrapper on a server's private event loop."""
     create_server = loop.create_server
 
     async def traced_server(factory, *args, **kwargs):
         def observed():
             protocol = trace_stream_protocol(factory(), trace)
-            if history:
-                from core.connection_trace import observe_protocol
-                protocol = observe_protocol(protocol, *history)
+            if history is not None or guard is not None or on_accept or on_reject or on_close:
+                from core.connection_trace import guard_protocol
+                protocol = guard_protocol(
+                    protocol,
+                    guard,
+                    count_getter=count_getter,
+                    history=history,
+                    on_accept=on_accept,
+                    on_reject=on_reject,
+                    on_close=on_close,
+                )
             return protocol
         return await create_server(observed, *args, **kwargs)
 
     loop.create_server = traced_server
 
 
-def trace_bacnet_app(app, trace):
+def trace_bacnet_app(app, trace, *, guard=None, on_reject=None):
     """Observe encoded BACnet/IP BVLL datagrams at this app's UDP boundary."""
     server = app.normal.server
     indication, confirmation = server.indication, server.confirmation
@@ -262,7 +280,17 @@ def trace_bacnet_app(app, trace):
         return result
 
     async def receive(pdu):
-        trace("RX", pdu.pduData, f"UDP peer={pdu.pduSource}")
+        peer = str(pdu.pduSource)
+        if guard is not None and not guard.is_ip_allowed(peer):
+            allowed, reason, detail = guard.evaluate(peer, 0)
+            if not allowed:
+                if callable(on_reject):
+                    try:
+                        on_reject(peer, reason, detail)
+                    except Exception:
+                        LOG.exception("BACnet/IP 拒绝回调执行失败")
+                return None
+        trace("RX", pdu.pduData, f"UDP peer={peer}")
         return await confirmation(pdu)
 
     server.indication, server.confirmation = send, receive

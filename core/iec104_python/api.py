@@ -220,7 +220,7 @@ class Server:
         self.protocol_parameters=ProtocolParameters()
         self._stations={};self._lock=threading.RLock()
         self._reactor=Reactor(self);self.is_running=False
-        self._receive_raw=self._send_raw=self._connect=self._clock=self._unexpected=None
+        self._receive_raw=self._send_raw=self._connect=self._admit=self._reject=self._clock=self._unexpected=None
         self._trace_enabled=False;self._trace=deque();self._trace_dropped=0
         self._next_connection=0;self._next_periodic=0
         self._soe=None
@@ -241,6 +241,8 @@ class Server:
     @property
     def active_connection_count(self): return sum(x.active and not x.closed for x in self._reactor.links)
     def on_connect(self, callback): self._connect=callback
+    def on_admit(self, callback): self._admit=callback
+    def on_reject(self, callback): self._reject=callback
     def on_receive_raw(self, callback): self._receive_raw=callback
     def on_send_raw(self, callback): self._send_raw=callback
     def on_clock_sync(self, callback): self._clock=callback
@@ -262,10 +264,34 @@ class Server:
         if self.is_running:
             self.is_running=False;self._reactor.stop()
 
+    def _record_rejected(self, peer, reason):
+        if not self._trace_enabled: return
+        peer=peer or ('未知',0)
+        host=f'[{peer[0]}]' if ':' in str(peer[0]) else str(peer[0])
+        port=peer[1] if len(peer)>1 else 0
+        with self._lock:
+            if len(self._trace)>=32768: self._trace_dropped+=1
+            else: self._trace.append((0,14,time.time_ns()//1_000_000,f'{host}:{port}',str(reason or '连接被拒绝').encode('utf8'),0))
+
     def _accept(self, sock, peer):
         try:
-            if (self.max_connections and self.open_connection_count>=self.max_connections) or not invoke(self._connect,self,peer[0],default=True):
-                sock.close();return
+            if self._admit is not None:
+                allowed, reason, detail = self._admit(self, peer)
+                if not allowed:
+                    self._record_rejected(peer, detail or reason or '连接被策略拒绝')
+                    invoke(self._reject, self, peer, reason or 'rejected', detail or '')
+                    sock.close();return
+            else:
+                if self.max_connections and self.open_connection_count>=self.max_connections:
+                    detail=f'并发连接数已达上限 ({self.open_connection_count}/{self.max_connections})'
+                    self._record_rejected(peer, detail)
+                    invoke(self._reject, self, peer, 'max_connections_reached', detail)
+                    sock.close();return
+                if not invoke(self._connect,self,peer[0],default=True):
+                    detail=f'来源 IP {peer[0]} 被准入回调拒绝'
+                    self._record_rejected(peer, detail)
+                    invoke(self._reject, self, peer, 'connect_handler_rejected', detail)
+                    sock.close();return
             self._next_connection+=1
             link=Link(self._reactor,sock,self);link.ident=self._next_connection
             self._reactor.add(link)

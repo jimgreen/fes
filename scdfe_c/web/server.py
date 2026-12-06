@@ -169,10 +169,25 @@ class ScadaHandler(BaseScadaHandlerMixin, RequestBodyMixin, BaseHTTPRequestHandl
         if parts[:3] not in (["api", "scdfe_c", "status"],
                              ["api", "scdfe_c", "control"],
                              ["api", "scdfe_c", "logs"],
-                             ["api", "scdfe_c", "command-server"]):
+                             ["api", "scdfe_c", "command-server"],
+                             ["api", "scdfe_c", "rtus"]):
             return False
         from core.scdfe_control import CONTROL_TABLE, ensure_control_row, log_directory, validate_control
         control_row = ensure_control_row(self.store)
+        if parts[:3] == ["api", "scdfe_c", "rtus"]:
+            if len(parts) == 5 and parts[4] == "switch-endpoint":
+                if method != "POST" or query:
+                    raise ApiError(405, "主备 IP 切换接口只支持 POST")
+                try:
+                    rtu_id = int(parts[3])
+                except ValueError as exc:
+                    raise ApiError(400, "rtu_id 必须是整数") from exc
+                body = self._body()
+                target = str(body.get("target") or "").strip().lower()
+                reason = str(body.get("reason") or "Web人工切换").strip() or "Web人工切换"
+                failover = self.store.switch_rtu_endpoint(rtu_id, target, reason=reason)
+                return self._json(200, {"rtu_id": rtu_id, "failover": failover})
+            raise ApiError(404, "路径不存在", code="not_found")
         if parts[:3] == ["api", "scdfe_c", "command-server"]:
             if len(parts) != 3 or query:
                 raise ApiError(400, "TCP 指令服务接口不接受子路径或查询参数")
@@ -277,6 +292,16 @@ class ScadaHandler(BaseScadaHandlerMixin, RequestBodyMixin, BaseHTTPRequestHandl
                     "COALESCE(SUM(process_status=5),0) AS errors, "
                     "COALESCE(SUM(process_enable=1),0) AS automatic FROM fes_rtu_define"
                 ).fetchone())
+                from core.channel_failover import (
+                    build_failover_summary,
+                    read_dual_endpoint_configs,
+                    read_failover_states,
+                )
+                failover_cfgs = read_dual_endpoint_configs(connection, rows)
+                failover_states = read_failover_states(
+                    connection,
+                    [int(row["rtu_id"]) for row in rows if row.get("rtu_id") is not None],
+                )
             # ``process_pid`` is the RTU table's storage column for the native
             # communication-thread ID.  The main-process control row keeps its
             # own ``process_pid`` as the supervisor PID, so expose a distinct
@@ -289,6 +314,10 @@ class ScadaHandler(BaseScadaHandlerMixin, RequestBodyMixin, BaseHTTPRequestHandl
                 "channel_id": row.get("channel_id"),
                 "channel_type": row.get("channel_type"),
                 "endpoint": endpoints.get((row.get("channel_type"), row.get("channel_id"))),
+                "failover": build_failover_summary(
+                    failover_cfgs.get(int(row["rtu_id"])) if row.get("rtu_id") is not None else None,
+                    failover_states.get(int(row["rtu_id"])) if row.get("rtu_id") is not None else None,
+                ),
                 "process_enable": row.get("process_enable"),
                 "process_status": row.get("process_status"),
                 "thread_id": row.get("process_pid"),

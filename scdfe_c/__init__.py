@@ -989,8 +989,13 @@ def discover_channels(store: ScadaStore) -> list[ChannelSpec]:
     return result
 
 
-def build_master(store: ScadaStore, spec: ChannelSpec):
-    """按通道类型构造一个协议主站，但不连接设备。"""
+def build_master(
+    store: ScadaStore,
+    spec: ChannelSpec,
+    *,
+    endpoint_override: tuple[str, int] | None = None,
+):
+    """按通道类型构造一个协议主站，但不连接设备。支持单通道双 IP 端点覆盖。"""
     from client import (BacnetMaster, CanMaster, IEC104Master, ModbusRtuMaster,
                      ModbusTcpMaster, OpcUaMaster)
 
@@ -1003,9 +1008,21 @@ def build_master(store: ScadaStore, spec: ChannelSpec):
         "opc": OpcUaMaster,
     }
     cls = classes[spec.channel_type]
+    override_kwargs: dict[str, Any] = {}
+    if endpoint_override and endpoint_override[0]:
+        host, port = str(endpoint_override[0]).strip(), int(endpoint_override[1] or 0)
+        if spec.channel_type in {"iec104", "bacnet"}:
+            override_kwargs["remote_host"] = host
+            if port > 0:
+                override_kwargs["remote_port"] = port
+        elif spec.channel_type == "modbus-tcp":
+            overrides: dict[str, Any] = {"remote_host": host}
+            if port > 0:
+                overrides["remote_port"] = port
+            override_kwargs["transport_overrides"] = overrides
     if spec.channel_type in {"bacnet", "opc"}:
-        return cls.from_store(store, spec.rtu_id, default_unmapped=True)
-    return cls.from_store(store, spec.rtu_id)
+        return cls.from_store(store, spec.rtu_id, default_unmapped=True, **override_kwargs)
+    return cls.from_store(store, spec.rtu_id, **override_kwargs)
 
 
 def _measurement(item: Any) -> tuple[str | None, int | None, Any, Any]:
@@ -1104,6 +1121,12 @@ class ChannelWorker:
         self._measurement_cache: dict[tuple[str, int], tuple[Any, Any, int, float]] = {}
         self._yc_scaling: dict[int, tuple[Any, Any]] | None = None
         self._master_diagnostic_cursor = (0, 0, 0)
+        self._failover_cfg = None
+        self._active_role = "primary"
+        self._applied_switch_seq = 0
+        self._switch_reason = ""
+        self._switch_count = 0
+        self._switch_time = 0
         self._runtime_status = RuntimeStatusStore(store, "scdfe_c") if store is not None else None
         self._runtime_state = {
             "process_status": PROCESS_STOPPED, "process_pid": 0,
@@ -1287,6 +1310,7 @@ class ChannelWorker:
                 "sent_yt": self.stats.sent_yt,
                 "errors": self.stats.errors,
                 "channel_type": self.spec.channel_type,
+                "failover": self._failover_diagnostic(),
             },
             "last_error": error,
             "last_error_time": now_ms() if error else 0,
@@ -1844,6 +1868,130 @@ class ChannelWorker:
         except Exception as exc:  # noqa: BLE001 - diagnostics cannot stop polling
             self._log_communication(f"写入 IEC104 异常状态失败: {exc}", level='error')
 
+    def _failover_diagnostic(self) -> dict[str, Any]:
+        """构造写入 runtime_status.diagnostic_json 的主备双 IP 状态快照。"""
+        cfg = self._failover_cfg
+        if cfg is None:
+            return {"enabled": False, "active_role": self._active_role}
+        return {
+            "enabled": cfg.enabled,
+            "active_role": self._active_role,
+            "primary_endpoint": cfg.label_for("primary"),
+            "backup_endpoint": cfg.label_for("backup") if cfg.enabled else "",
+            "active_endpoint": cfg.label_for(self._active_role),
+            "failover_threshold": cfg.failover_threshold,
+            "switch_reason": self._switch_reason,
+            "switch_count": self._switch_count,
+            "switch_time": self._switch_time,
+        }
+
+    def _load_failover_config(self) -> None:
+        """读取通道主备双 IP 配置与已持久化的活动角色。"""
+        if self.store is None:
+            self._failover_cfg = None
+            return
+        from core.channel_failover import read_dual_endpoint_config, read_failover_states
+        con = self._read_connection()
+        cfg = read_dual_endpoint_config(con, self.spec.rtu_id)
+        self._failover_cfg = cfg
+        if cfg is None or not cfg.enabled:
+            self._active_role = "primary"
+            return
+        state = read_failover_states(con, [self.spec.rtu_id]).get(self.spec.rtu_id)
+        if state:
+            saved_role = str(state.get("active_role") or "primary")
+            if saved_role in ("primary", "backup"):
+                self._active_role = saved_role
+            self._applied_switch_seq = int(state.get("applied_seq") or 0)
+            self._switch_reason = str(state.get("switch_reason") or "")
+            self._switch_count = int(state.get("switch_count") or 0)
+            self._switch_time = int(state.get("switch_time") or 0)
+
+    def _check_manual_switch(self) -> tuple[str, int, str] | None:
+        """检查是否存在尚未消费的人工主/备 IP 切换指令。"""
+        if self.store is None or self._failover_cfg is None or not self._failover_cfg.enabled:
+            return None
+        from core.channel_failover import read_failover_states
+        try:
+            state = read_failover_states(self._read_connection(), [self.spec.rtu_id]).get(self.spec.rtu_id)
+        except sqlite3.Error:
+            return None
+        if not state:
+            return None
+        req_seq = int(state.get("requested_seq") or 0)
+        if req_seq > self._applied_switch_seq:
+            target = str(state.get("target_role") or "primary").strip().lower()
+            if target not in ("primary", "backup"):
+                target = "primary"
+            reason = str(state.get("switch_reason") or "人工切换")
+            return target, req_seq, reason
+        return None
+
+    def _record_failover_state(
+        self,
+        role: str,
+        *,
+        applied_seq: int | None = None,
+        reason: str | None = None,
+        increment_switch: bool = False,
+    ) -> None:
+        """持久化当前活动 IP 角色及切换计数。"""
+        cfg = self._failover_cfg
+        self._active_role = role
+        if applied_seq is not None:
+            self._applied_switch_seq = max(self._applied_switch_seq, int(applied_seq))
+        if reason is not None:
+            self._switch_reason = reason
+        if increment_switch:
+            self._switch_count += 1
+            self._switch_time = _now_ms()
+        if self.store is None or cfg is None or not cfg.enabled:
+            return
+        from core.channel_failover import record_active_endpoint
+        host, port = cfg.endpoint_for(role)
+        try:
+            with self._write_transaction() as connection:
+                record_active_endpoint(
+                    connection,
+                    self.spec.rtu_id,
+                    active_role=role,
+                    active_host=host,
+                    active_port=port,
+                    applied_seq=applied_seq,
+                    switch_reason=reason,
+                    increment_switch=increment_switch,
+                )
+        except Exception as exc:  # noqa: BLE001 - 状态落盘异常不得阻断现场通讯
+            self._log_communication(f"写入主备双 IP 状态失败: {exc}", level='error')
+
+    def _call_master_factory(self, endpoint_override: tuple[str, int] | None):
+        """调用协议主站工厂，兼容自定义双参 factory 与支持 endpoint_override 的工厂。"""
+        if endpoint_override is None:
+            return self.master_factory(self.store, self.spec)
+        if self.master_factory is build_master:
+            return build_master(self.store, self.spec, endpoint_override=endpoint_override)
+        try:
+            return self.master_factory(self.store, self.spec, endpoint_override=endpoint_override)
+        except TypeError:
+            return self.master_factory(self.store, self.spec)
+
+    def _wait_with_switch_check(self, seconds: float) -> bool:
+        """可被停止信号或人工主备切换指令提前唤醒的等待，返回 True 表示收到切换指令。"""
+        if seconds <= 0:
+            return self._check_manual_switch() is not None
+        if self._failover_cfg is None or not self._failover_cfg.enabled:
+            self.stop_event.wait(seconds)
+            return False
+        deadline = time.monotonic() + seconds
+        while not self._stop_requested():
+            if self._check_manual_switch() is not None:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.stop_event.wait(min(0.25, remaining))
+        return False
+
     def _stop_requested(self) -> bool:
         return self.stop_event.is_set()
 
@@ -1880,6 +2028,7 @@ class ChannelWorker:
         except Exception as exc:  # noqa: BLE001 - 状态记录失败不应阻断现场通讯
             self._log_communication(f"写入通信线程启动状态失败: {exc}", level='error')
         try:
+            self._load_failover_config()
             while not self._stop_requested():
                 phase = '加载配置'
                 try:
@@ -1891,8 +2040,30 @@ class ChannelWorker:
                         self._log_communication(stop_reason)
                         return self.stats
                     self._last_signature = current_signature
+                    self._load_failover_config()
+                    manual_cmd = self._check_manual_switch()
+                    if manual_cmd is not None:
+                        target_role, req_seq, sw_reason = manual_cmd
+                        changed = target_role != self._active_role
+                        self._record_failover_state(
+                            target_role,
+                            applied_seq=req_seq,
+                            reason=sw_reason,
+                            increment_switch=changed,
+                        )
+                        failures = 0
+                        role_label = '备IP' if target_role == 'backup' else '主IP'
+                        ep_label = self._failover_cfg.label_for(target_role) if self._failover_cfg else ''
+                        self._log_communication(
+                            f'执行人工主备切换 目标={role_label}({ep_label}) 原因={sw_reason} 序号={req_seq}'
+                        )
                     self._load_yc_scaling()
-                    self._master = self.master_factory(self.store, self.spec)
+                    endpoint_override = (
+                        self._failover_cfg.endpoint_for(self._active_role)
+                        if self._failover_cfg is not None and self._failover_cfg.enabled
+                        else None
+                    )
+                    self._master = self._call_master_factory(endpoint_override)
                     self._master_diagnostic_cursor = (0, 0, 0)
                     if hasattr(self._master, "set_packet_handler"):
                         if self.spec.channel_type == 'iec104':
@@ -1903,12 +2074,18 @@ class ChannelWorker:
                         self._master.set_packet_handler(self.business.wrap_packet(self.logger.packet))
                     attempts += 1
                     phase = '建立连接'
-                    self._log_communication(f'开始连接 连接尝试={attempts}')
+                    role_tag = (
+                        f' 端点={"备IP" if self._active_role == "backup" else "主IP"}({self._failover_cfg.label_for(self._active_role)})'
+                        if self._failover_cfg is not None and self._failover_cfg.enabled
+                        else ''
+                    )
+                    self._log_communication(f'开始连接 连接尝试={attempts}{role_tag}')
                     connect_started = time.monotonic()
                     self._master.connect()
                     connect_ms = (time.monotonic() - connect_started) * 1000
                     phase = '写入连接状态'
                     self._measurement_cache.clear()
+                    self._record_failover_state(self._active_role)
                     self._write_rtu_status(1)
                     self._write_process_state(
                         process_status=PROCESS_RUNNING,
@@ -1917,9 +2094,13 @@ class ChannelWorker:
                     )
                     next_heartbeat = time.monotonic() + WORKER_HEARTBEAT_INTERVAL
                     self._log_communication(
-                        f'通道连接成功，开始实时采集 连接尝试={attempts} '
+                        f'通道连接成功，开始实时采集 连接尝试={attempts}{role_tag} '
                         f'连接耗时={connect_ms:.1f}ms 恢复前连续失败={failures}')
                     while not self._stop_requested():
+                        # 实时响应人工主备切换指令：原子断开当前连接，外层循环立即连向目标 IP。
+                        if self._check_manual_switch() is not None:
+                            self._log_communication('检测到人工主备切换指令，断开当前连接准备切换端点')
+                            break
                         # 通信线程也做一次定义检查；即使主调度扫描周期较长，
                         # 单线程调用方式同样能自动退出并由上层重载。
                         monotonic_now = time.monotonic()
@@ -1965,11 +2146,35 @@ class ChannelWorker:
                         if max_cycles is not None and cycles >= max_cycles:
                             stop_reason = '达到指定采集周期数'
                             return self.stats
-                        self.stop_event.wait(self.poll_interval)
+                        if self._wait_with_switch_check(self.poll_interval):
+                            self._log_communication('等待期间收到人工主备切换指令，准备切换端点')
+                            break
                 except Exception as exc:  # noqa: BLE001 - 线程应隔离并重试
                     self._command_version = None
                     self.stats.errors += 1
                     failures += 1
+                    switched_auto = False
+                    if (
+                        self._failover_cfg is not None
+                        and self._failover_cfg.enabled
+                        and failures >= self._failover_cfg.failover_threshold
+                    ):
+                        next_role = 'backup' if self._active_role == 'primary' else 'primary'
+                        old_label = self._failover_cfg.label_for(self._active_role)
+                        new_label = self._failover_cfg.label_for(next_role)
+                        reason_text = f'自动切换（连续失败 {failures} 次：{type(exc).__name__}）'
+                        self._record_failover_state(
+                            next_role,
+                            reason=reason_text,
+                            increment_switch=True,
+                        )
+                        failures = 0
+                        switched_auto = True
+                        self._log_communication(
+                            f'主备双 IP 自动切换 {old_label} -> {new_label} '
+                            f'目标={"备IP" if next_role == "backup" else "主IP"} 原因={reason_text}',
+                            level='error',
+                        )
                     try:
                         self._write_rtu_status(3)
                     except Exception as db_exc:  # noqa: BLE001
@@ -1981,10 +2186,11 @@ class ChannelWorker:
                         )
                     except Exception as state_exc:  # noqa: BLE001
                         self._log_communication(f"写入通信线程错误状态失败: {state_exc}", level='error')
+                    wait_sec = min(self.retry_interval, 0.2) if switched_auto else self.retry_interval
                     self._log_communication(
                         f'通道运行异常 阶段={phase} 连接尝试={attempts} 连续失败={failures} '
-                        f'异常={type(exc).__name__}: {exc} 重试间隔={self.retry_interval:g}s', level='error')
-                    self.stop_event.wait(self.retry_interval)
+                        f'异常={type(exc).__name__}: {exc} 重试间隔={wait_sec:g}s', level='error')
+                    self._wait_with_switch_check(wait_sec)
                 finally:
                     self._close_master()
         finally:

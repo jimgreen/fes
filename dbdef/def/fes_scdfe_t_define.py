@@ -97,6 +97,16 @@ class fes_scdfe_t_define:
         metadata={'chn_name': 'ASDU 最大长度', 'eng_name': 'max_asdu_length', 'primary_key': False, 'data_type': 'int', 'disp_type': 'INT', 'disp_menu': '', 'default': 249},
     )
 
+    max_connections: Optional[int] = field(
+        default=0,
+        metadata={'chn_name': '最大连接数（0=不限）', 'eng_name': 'max_connections', 'primary_key': False, 'data_type': 'int', 'disp_type': 'INT', 'disp_menu': '', 'default': 0},
+    )
+
+    ip_whitelist: Optional[str] = field(
+        default='',
+        metadata={'chn_name': 'IP 白名单（逗号/CIDR）', 'eng_name': 'ip_whitelist', 'primary_key': False, 'data_type': 'str', 'disp_type': 'STRING', 'disp_menu': '', 'default': ''},
+    )
+
     packet_recording: Optional[int] = field(
         default=0,
         metadata={'chn_name': '保存报文', 'eng_name': 'packet_recording', 'primary_key': False, 'data_type': 'int', 'disp_type': '单选菜单', 'disp_menu': '二值判断', 'default': 0},

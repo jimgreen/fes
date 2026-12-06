@@ -7,7 +7,7 @@
   <div class="conn-toolbar conn-header-bar"><a id="back" href="/connections" hidden>← 连接列表</a><h2 id="title" title="记录 TCP 客户端入站连接会话（串口/CAN/UDP 无连接会话）">客户端连接</h2>
     <form id="filters" class="conn-filters">
       <label><span id="target-label">通道 / RTU</span> <select id="target" aria-label="通道 / RTU 名称" disabled><option value="">正在加载名称…</option></select></label>
-      <label>连接状态 <select id="state"><option value="">全部</option><option value="open">未结束</option><option value="closed">已断开</option></select></label>
+      <label>连接状态 <select id="state"><option value="">全部</option><option value="open">未结束</option><option value="closed">已断开</option><option value="rejected">已拒绝</option></select></label>
       <button class="primary">查询</button><button type="button" id="clear">清空</button>
     </form>
     <div class="conn-head-actions"><label><input id="auto" type="checkbox" checked> 5 秒刷新</label><button id="refresh">刷新</button></div>

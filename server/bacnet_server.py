@@ -6,6 +6,7 @@ import threading
 from typing import Any, Callable, Iterable, Mapping
 
 from .point_store import PointStore
+from core.connection_policy import ConnectionGuard
 from core.packet_trace import PacketTrace, trace_bacnet_app
 
 try:
@@ -33,12 +34,14 @@ class BacnetServer(PacketTrace):
 
     def __init__(self, *, bind_ip="127.0.0.1", bind_port=47808, device_id=1001,
                  device_name="SCADA BACnet Server", points: Iterable[Mapping[str, Any]] | None = None,
-                 simulation=False, on_log: Callable[[str, str], Any] | None = None):
+                 simulation=False, max_connections=0, ip_whitelist="",
+                 on_log: Callable[[str, str], Any] | None = None):
         self.bind_ip = str(bind_ip)
         self.bind_port = int(bind_port)
         self.device_id = int(device_id)
         self.device_name = str(device_name)
         self.simulation = bool(simulation)
+        self._guard = ConnectionGuard(max_connections=max_connections, ip_whitelist=ip_whitelist)
         self.point_store = PointStore(points)
         if not points and self.simulation:
             self.point_store.ensure_defaults()
@@ -63,6 +66,28 @@ class BacnetServer(PacketTrace):
     @property
     def connections(self):
         return 0
+
+    @property
+    def open_connection_count(self):
+        return 0
+
+    def update_access_policy(self, *, max_connections=None, ip_whitelist=None):
+        """运行期热更新 BACnet/IP 来源白名单（UDP 无连接模式下最大连接数仅作记录）。"""
+        self._guard.update(max_connections=max_connections, ip_whitelist=ip_whitelist)
+
+    def connection_policy_snapshot(self):
+        """返回连接准入策略与拒绝统计快照。"""
+        snap = self._guard.snapshot()
+        snap["open_connections"] = 0
+        return snap
+
+    def _on_datagram_reject(self, peer, reason, detail):
+        history = getattr(self, "_connection_history", None)
+        if history is not None:
+            journal_obj, metadata = history
+            journal_obj.reject(metadata, str(peer), self.endpoint, detail)
+        self._business("BACnet/IP拒绝报文", 端点=self.endpoint, 对端=str(peer), 原因=detail, 原因码=reason)
+        self._log("WARNING", f"BACnet/IP 拒绝来源 {peer}：{detail}")
 
     def _log(self, level, message):
         if self._on_log:
@@ -92,7 +117,8 @@ class BacnetServer(PacketTrace):
     async def _start_async(self):
         device = DeviceObject(objectIdentifier=("device", self.device_id), objectName=self.device_name)
         self._app = NormalApplication(device, IPv4Address(self.endpoint))
-        trace_bacnet_app(self._app, self._packet)
+        self._start_connection_history()
+        trace_bacnet_app(self._app, self._packet, guard=self._guard, on_reject=self._on_datagram_reject)
         for point in self.point_store.snapshot():
             kind, pnt_no = point["kind"], int(point["pnt_no"])
             object_type, object_class = self._object_class(kind)
@@ -133,6 +159,7 @@ class BacnetServer(PacketTrace):
             if self._loop is not None:
                 self._loop.close()
                 self._loop = None
+            self._stop_connection_history()
 
     def start(self):
         if self.connected:

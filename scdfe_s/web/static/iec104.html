@@ -19,7 +19,7 @@
       <button type="button" class="page-tab" data-page-tab="logs" role="tab" aria-selected="false">日志报文</button>
     </nav>
     <section class="tab-panel" data-tab-panel="config" role="tabpanel">
-      <section class="card"><h2>IEC104 通道配置</h2><form id="config-form"><label>监听地址<input id="bind-ip" required></label><label>监听端口<input id="port" type="number" min="1" max="65535" required></label><label>RTU 编号<input id="rtu-id" type="number" min="1" placeholder="自动选择"></label><label>最大连接数<input id="max-connections" type="number" min="0" required></label><label>周期（毫秒）<input id="tick-rate" type="number" min="1" required></label><div class="form-actions"><button class="primary">保存配置</button></div></form></section>
+      <section class="card"><h2>IEC104 通道配置</h2><form id="config-form"><label>监听地址<input id="bind-ip" required></label><label>监听端口<input id="port" type="number" min="1" max="65535" required></label><label>RTU 编号<input id="rtu-id" type="number" min="1" placeholder="自动选择"></label><label>最大连接数<input id="max-connections" type="number" min="0" required></label><label>IP 白名单<input id="ip-whitelist" type="text" placeholder="逗号或 CIDR，空为不限"></label><label>周期（毫秒）<input id="tick-rate" type="number" min="1" required></label><div class="form-actions"><button class="primary">保存配置</button></div></form></section>
     </section>
     <section class="tab-panel" data-tab-panel="points" role="tabpanel" hidden>
       <section class="card"><h2>四遥点定义与实时值</h2>

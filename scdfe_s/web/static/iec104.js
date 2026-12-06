@@ -126,7 +126,11 @@
     editingPoint = null;
   }
   function render(status, points) {
-    $("#status-grid").innerHTML = [["运行状态",status.running ? "运行中" : "已停止"], ["RTU",status.rtu_id || "未选择"], ["连接",status.active_connections || 0], ["点数",status.point_count || 0], ["错误",status.last_error || "无"]]
+    const maxConn = Number(status.max_connections ?? status.config?.max_connections ?? 0);
+    const openConn = Number(status.open_connections ?? status.active_connections ?? 0);
+    const rejConn = Number(status.rejected_connections ?? 0);
+    const connText = `${openConn} / ${maxConn > 0 ? maxConn : "不限"}${rejConn > 0 ? ` · 拒${rejConn}` : ""}`;
+    $("#status-grid").innerHTML = [["运行状态",status.running ? "运行中" : "已停止"], ["RTU",status.rtu_id || "未选择"], ["连接",connText], ["点数",status.point_count || 0], ["错误",status.last_error || "无"]]
       .map(([label,value]) => `<div class="metric"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join("");
     $("#status-json").textContent = JSON.stringify(status,null,2);
     if (points) renderPoints(points.items || []);
@@ -155,9 +159,10 @@
       const config = status.item.config || {};
       for (const [id, value] of [["bind-ip", config.bind_ip], ["port", config.port],
         ["rtu-id", config.rtu_id], ["max-connections", config.max_connections ?? 0],
+        ["ip-whitelist", config.ip_whitelist ?? ""],
         ["tick-rate", config.tick_rate_ms ?? 100]]) {
         const input = $("#" + id);
-        if (form.editableFromServer(input)) input.value = value ?? "";
+        if (input && form.editableFromServer(input)) input.value = value ?? "";
       }
       message("");
     }, error => message(error.message,true), background === true);
@@ -169,7 +174,9 @@
       await form.save(() => api("/api/iec104/config", {method:"PATCH", body:JSON.stringify({
         bind_ip:$("#bind-ip").value.trim(), port:Number($("#port").value),
         rtu_id:$("#rtu-id").value ? keyValue($("#rtu-id").value) : null,
-        max_connections:Number($("#max-connections").value), tick_rate_ms:Number($("#tick-rate").value),
+        max_connections:Number($("#max-connections").value),
+        ip_whitelist:$("#ip-whitelist") ? $("#ip-whitelist").value.trim() : "",
+        tick_rate_ms:Number($("#tick-rate").value),
       })}));
       await load(false);
       message("配置已保存");

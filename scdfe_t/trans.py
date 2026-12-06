@@ -71,9 +71,12 @@ class TransSpec:
     report_interval_ms: int = 1000
     log_retention_hours: int = 720
     protocol_config: IEC104ProtocolConfig = field(default_factory=IEC104ProtocolConfig)
+    max_connections: int = 0
+    ip_whitelist: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "TransSpec":
+        from core.connection_policy import parse_ip_whitelist, parse_max_connections
         protocol = str(_get(row, "protocol", "")).lower()
         if protocol not in {"iec104", "modbus-tcp"}:
             raise ValueError("转发规约只能是 iec104 或 modbus-tcp")
@@ -81,13 +84,17 @@ class TransSpec:
         protocol_config = IEC104ProtocolConfig.from_mapping(row)
         raw_report = int(_get(row, "report_interval_ms", 1000))
         report_ms = 0 if raw_report <= 0 else max(50, raw_report)
+        max_conn = parse_max_connections(_get(row, "max_connections", 0))
+        wl_text, _ = parse_ip_whitelist(_get(row, "ip_whitelist", ""))
         return cls(int(row["channel_id"]), protocol,
                    str(_get(row, "bind_host", "0.0.0.0")), int(port),
                    int(_get(row, "common_address", 1)), int(_get(row, "unit_id", 1)),
                    max(.05, _float(_get(row, "scan_interval_ms", 200), 200) / 1000),
                    report_ms,
                    max(1, int(_get(row, "log_retention_hours", 720))),
-                   protocol_config)
+                   protocol_config,
+                   max_conn,
+                   wl_text)
 
 
 @dataclass(frozen=True)
@@ -255,6 +262,16 @@ class TransRuntime:
             "soe_progress": self._soe_forwarder.peer_progress() if self._soe_forwarder else None,
         }
         if server is not None:
+            policy_fn = getattr(server, "connection_policy_snapshot", None)
+            if callable(policy_fn):
+                policy = policy_fn()
+                diagnostic["max_connections"] = int(policy.get("max_connections") or 0)
+                diagnostic["ip_whitelist"] = str(policy.get("ip_whitelist") or "")
+                diagnostic["whitelist_enabled"] = bool(policy.get("whitelist_enabled"))
+                diagnostic["rejected_connections"] = int(policy.get("rejected_total") or 0)
+                diagnostic["rejected_ip"] = int(policy.get("rejected_ip") or 0)
+                diagnostic["rejected_limit"] = int(policy.get("rejected_limit") or 0)
+                diagnostic["recent_rejects"] = list(policy.get("recent_rejects") or [])
             request_diagnostics = getattr(server, 'request_diagnostics', None)
             if request_diagnostics is not None:
                 diagnostic['modbus_requests'] = request_diagnostics
@@ -743,6 +760,8 @@ class TransRuntime:
             from server.iec104_server import IEC104Server
             server = IEC104Server(ip=spec.bind_host, port=spec.bind_port,
                                   common_address=spec.common_address, tick_rate_ms=50,
+                                  max_connections=spec.max_connections,
+                                  ip_whitelist=spec.ip_whitelist,
                                   **spec.protocol_config.as_dict())
             server.set_packet_handler(self.business.wrap_packet(self.logger.packet))
             from core.connection_trace import configure_history
@@ -795,6 +814,7 @@ class TransRuntime:
             host=spec.bind_host, port=spec.bind_port, unit_id=spec.unit_id,
             points=[p.__dict__ for p in points], point_values=initial,
             command_handler=on_command, command_batch_handler=on_commands,
+            max_connections=spec.max_connections, ip_whitelist=spec.ip_whitelist,
             log=lambda level, message: self.logger.emit("normal", message, level=level))
         server.set_packet_handler(self.business.wrap_packet(self.logger.packet))
         from core.connection_trace import configure_history
@@ -1174,9 +1194,26 @@ class TransRuntime:
                             self.logger.process("检测到转发定义变化，重新加载")
                             self.rebuild(current_spec, current_points, signature=current_sig)
                             last_scan = None
-                        elif current_spec.protocol == "iec104" and current_spec.report_interval_ms != spec.report_interval_ms:
-                            self.server.set_monitor_report_interval(current_spec.report_interval_ms)
-                        spec = current_spec  # interval edits affect scheduling, not the socket
+                        else:
+                            if current_spec.protocol == "iec104" and current_spec.report_interval_ms != spec.report_interval_ms:
+                                self.server.set_monitor_report_interval(current_spec.report_interval_ms)
+                            if (
+                                self.server is not None
+                                and hasattr(self.server, "update_access_policy")
+                                and (
+                                    current_spec.max_connections != spec.max_connections
+                                    or current_spec.ip_whitelist != spec.ip_whitelist
+                                )
+                            ):
+                                self.server.update_access_policy(
+                                    max_connections=current_spec.max_connections,
+                                    ip_whitelist=current_spec.ip_whitelist,
+                                )
+                                self.logger.process(
+                                    f"已热更新连接安全策略 最大连接数={current_spec.max_connections} "
+                                    f"IP白名单={current_spec.ip_whitelist or '不限制'}"
+                                )
+                        spec = current_spec  # interval/access-policy edits do not restart the socket
                     self._cleanup_logs(spec.log_retention_hours)
                     if last_scan is None or time.monotonic() >= last_scan + spec.scan_interval:
                         self.refresh()

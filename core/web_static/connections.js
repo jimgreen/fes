@@ -7,7 +7,7 @@
   let targets=[], targetsLoaded=false, refreshTargets=false, pendingReload=false;
   const esc = value => String(value??'—').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const stamp = n => n ? new Date(n*1000).toLocaleString('zh-CN',{hour12:false}) : '—';
-  const state = row => row.stale ? '状态未知（记录进程心跳超时）' : ({connected:'已接入',active:'传输激活',inactive:'传输停止',closed:'已断开',unknown:'状态待确认'}[row.state]||row.state);
+  const state = row => row.stale ? '状态未知（记录进程心跳超时）' : ({connected:'已接入',active:'传输激活',inactive:'传输停止',closed:'已断开',rejected:'已拒绝',unknown:'状态待确认'}[row.state]||row.state);
   const message = (text,error=false) => { $('message').textContent=text; $('message').dataset.error=error; };
   async function api(path) {
     const response = await fetch(path,{cache:'no-cache',signal:AbortSignal.timeout(12000)});
@@ -137,7 +137,7 @@
     catch(e) { if(version===epoch) message(e.message,true); }
     finally { busy=false; $('refresh').disabled=false; if(pendingReload){pendingReload=false;load();} }
   }
-  $('state').value=['open','closed'].includes(params.get('state'))?params.get('state'):'';
+  $('state').value=['open','closed','rejected'].includes(params.get('state'))?params.get('state'):'';
   if(ident) {
     ['filters','list','pages'].forEach(id=>$(id).hidden=true);
     $('detail').hidden=false; $('back').hidden=false; $('title').textContent='客户端连接详情';

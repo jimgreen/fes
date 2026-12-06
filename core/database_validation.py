@@ -9,6 +9,13 @@ from core.rtdb_schema import RTDB_METADATA_TABLES
 
 
 MAX_VALIDATION_ERRORS = 50
+COMPAT_APPEND_COLUMNS = {
+    'fes_channel_iec104_define': {'backup_host', 'backup_port', 'failover_threshold', 'max_connections', 'ip_whitelist'},
+    'fes_channel_modbus_tcp_define': {'backup_host', 'backup_port', 'failover_threshold', 'max_connections', 'ip_whitelist'},
+    'fes_channel_bacnet_define': {'backup_host', 'backup_port', 'failover_threshold', 'ip_whitelist'},
+    'fes_channel_opc_define': {'max_connections', 'ip_whitelist'},
+    'fes_scdfe_t_define': {'max_connections', 'ip_whitelist'},
+}
 
 
 def validate_database(path, role, catalog):
@@ -36,8 +43,8 @@ def validate_database(path, role, catalog):
             from core.command_trace import TABLES as COMMAND_TABLES
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             expected = set(catalog.names())
-            allowed = (expected | {'_scada_schema', '_scada_rtu_version'} | SOE_TABLES
-                       | MONITOR_TABLES | COMMAND_TABLES | RTDB_METADATA_TABLES)
+            allowed = (expected | {'_scada_schema', '_scada_rtu_version', '_scada_channel_failover'}
+                       | SOE_TABLES | MONITOR_TABLES | COMMAND_TABLES | RTDB_METADATA_TABLES)
             if tables - allowed:
                 add_error('包含非SCADA表：' + ', '.join(sorted(tables - allowed)[:5]))
             if expected - tables or '_scada_schema' not in tables:
@@ -49,14 +56,20 @@ def validate_database(path, role, catalog):
             for name in sorted(expected):
                 schema = catalog.get(name)
                 fingerprint = hashlib.sha256(json.dumps(schema, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-                if schemas.get(name) != fingerprint:
-                    add_error(f'{name} 结构版本不匹配，请先迁移数据库')
                 actual = {r[1]: r for r in con.execute(f'PRAGMA table_info("{name}")')}
                 fields = {c['eng_name'] for c in schema['columns']} | {'_version'}
-                if set(actual) != fields:
+                missing = fields - set(actual)
+                extra = set(actual) - fields
+                compat_missing = COMPAT_APPEND_COLUMNS.get(name, set())
+                is_compat_old = bool(missing) and not extra and missing.issubset(compat_missing)
+                if schemas.get(name) != fingerprint and not is_compat_old:
+                    add_error(f'{name} 结构版本不匹配，请先迁移数据库')
+                if extra or (missing and not is_compat_old):
                     add_error(f'{name} 实际字段与定义不一致（缺少或多余字段）')
                     continue
                 for column in schema['columns']:
+                    if column['eng_name'] not in actual:
+                        continue
                     if actual[column['eng_name']][2].upper() != type_map[column['data_type']]:
                         add_error(f'{name}.{column["eng_name"]} 字段类型错误')
                 keys = [r[1] for r in sorted(actual.values(), key=lambda r: r[5]) if r[5]]

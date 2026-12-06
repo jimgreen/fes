@@ -137,6 +137,7 @@ class TransStore:
         status_fields = (
             "channel_id,name,protocol,bind_host,bind_port,common_address,unit_id,"
             "scan_interval_ms,report_interval_ms,log_retention_hours,"
+            "max_connections,ip_whitelist,"
             "process_enable,process_status,process_pid,"
             "process_start_time,process_stop_time,process_heartbeat_time,"
             "process_exit_code,process_error,packet_recording"

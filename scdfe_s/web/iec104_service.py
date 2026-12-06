@@ -19,6 +19,7 @@ from typing import Any
 
 from server.iec104_server import IEC104Command, IEC104Server
 from functools import partial
+from core.connection_policy import parse_ip_whitelist, parse_max_connections
 from core.iec104_protocol import IEC104ProtocolConfig, IEC104ProtocolError
 from core.packet_trace import service_packet_recorder
 from core.runtime_status import RuntimeStatusStore, now_ms, state_for
@@ -56,6 +57,7 @@ class IEC104Service:
         "tick_rate_ms": 100,
         "select_timeout_ms": 10000,
         "max_connections": 0,
+        "ip_whitelist": "",
         "k": 12,
         "w": 8,
         "t1": 15.0,
@@ -134,15 +136,17 @@ class IEC104Service:
             port = int(config.get("port"))
             tick_rate_ms = int(config.get("tick_rate_ms"))
             select_timeout_ms = int(config.get("select_timeout_ms"))
-            max_connections = int(config.get("max_connections"))
         except (TypeError, ValueError) as exc:
             raise IEC104ServiceError("端口和 IEC 104 时间参数必须是整数") from exc
         if not 1 <= port <= 65535:
             raise IEC104ServiceError("port 必须在 1..65535")
         if tick_rate_ms < 1 or select_timeout_ms < 1:
             raise IEC104ServiceError("tick_rate_ms 和 select_timeout_ms 必须为正数")
-        if max_connections < 0:
-            raise IEC104ServiceError("max_connections 不能为负数")
+        try:
+            max_connections = parse_max_connections(config.get("max_connections", 0))
+            ip_whitelist, _ = parse_ip_whitelist(config.get("ip_whitelist", ""))
+        except ValueError as exc:
+            raise IEC104ServiceError(str(exc)) from exc
         try:
             protocol = IEC104ProtocolConfig.from_mapping(config)
         except (TypeError, ValueError, IEC104ProtocolError) as exc:
@@ -164,6 +168,7 @@ class IEC104Service:
             "tick_rate_ms": tick_rate_ms,
             "select_timeout_ms": select_timeout_ms,
             "max_connections": max_connections,
+            "ip_whitelist": ip_whitelist,
             **protocol.as_dict(),
         }
 
@@ -216,6 +221,24 @@ class IEC104Service:
                 config["rtu_id"] = self._server.rtu_id
             elif config.get("rtu_id") is None:
                 config["rtu_id"] = self._default_rtu_id()
+            # 合并通道参数表中的 max_connections 与 ip_whitelist（当服务配置未显式覆盖时生效）
+            rtu_id = config.get("rtu_id")
+            if rtu_id is not None:
+                try:
+                    with self.store.connection() as con:
+                        row = con.execute(
+                            "SELECT p.max_connections, p.ip_whitelist FROM fes_rtu_define r "
+                            "JOIN fes_channel_iec104_define p ON p.channel_id=r.channel_id "
+                            "WHERE r.rtu_id=? LIMIT 1",
+                            (int(rtu_id),),
+                        ).fetchone()
+                    if row is not None:
+                        if not config.get("max_connections") and row["max_connections"]:
+                            config["max_connections"] = parse_max_connections(row["max_connections"])
+                        if not config.get("ip_whitelist") and row["ip_whitelist"]:
+                            config["ip_whitelist"], _ = parse_ip_whitelist(row["ip_whitelist"])
+                except Exception:
+                    pass
             return config
 
     def config(self) -> dict[str, Any]:
@@ -252,6 +275,7 @@ class IEC104Service:
             tick_rate_ms=config["tick_rate_ms"],
             select_timeout_ms=config["select_timeout_ms"],
             max_connections=config["max_connections"],
+            ip_whitelist=config["ip_whitelist"],
             k=config["k"],
             w=config["w"],
             t1=config["t1"],
@@ -390,6 +414,26 @@ class IEC104Service:
             updated = dict(self._config)
             updated.update(values)
             updated = self._validate_config(updated)
+            changed_keys = {k for k, v in updated.items() if self._config.get(k) != v}
+            if (
+                self._server is not None
+                and self._server.running
+                and changed_keys
+                and changed_keys.issubset({"max_connections", "ip_whitelist"})
+            ):
+                # 仅调整连接数上限或 IP 白名单时热更新守卫，不断开既有客户端。
+                write_config(self.config_path, updated)
+                self._config = updated
+                self._server.update_access_policy(
+                    max_connections=updated["max_connections"],
+                    ip_whitelist=updated["ip_whitelist"],
+                )
+                self._record(
+                    "INFO",
+                    f"已热更新 IEC104 连接安全策略 最大连接数={updated['max_connections']} "
+                    f"IP白名单={updated['ip_whitelist'] or '不限制'}",
+                )
+                return self.config()
             return apply_config(self, self._config, updated, self._adopt_config, IEC104ServiceError,
                                 active=self._server is not None)
 
@@ -795,6 +839,10 @@ class IEC104Service:
                 "protocol_config": item.get("protocol_config", {}),
                 "open_connections": item.get("open_connections", 0),
                 "active_connections": item.get("active_connections", 0),
+                "max_connections": item.get("max_connections", 0),
+                "ip_whitelist": item.get("ip_whitelist", ""),
+                "rejected_connections": item.get("rejected_connections", 0),
+                "access_policy": item.get("access_policy", {}),
                 "point_count": item.get("point_count", 0),
                 "protocol_errors": item.get("protocol_errors", []),
                 "unexpected_messages": item.get("unexpected_messages", []),
@@ -835,6 +883,19 @@ class IEC104Service:
             config = self.config()
             with self._log_lock:
                 connections = list(self._connections)
+            policy = (
+                server.connection_policy_snapshot()
+                if server is not None and hasattr(server, "connection_policy_snapshot")
+                else {
+                    "max_connections": int(config.get("max_connections") or 0),
+                    "ip_whitelist": str(config.get("ip_whitelist") or ""),
+                    "whitelist_enabled": bool(config.get("ip_whitelist")),
+                    "rejected_total": 0,
+                    "rejected_ip": 0,
+                    "rejected_limit": 0,
+                    "recent_rejects": [],
+                }
+            )
             item = {
                 "running": bool(server and server.running),
                 "config": config,
@@ -843,6 +904,10 @@ class IEC104Service:
                 "common_address": getattr(server, "common_address", None) if server else None,
                 "open_connections": int(server.open_connection_count) if server else 0,
                 "active_connections": int(server.active_connection_count) if server else 0,
+                "max_connections": int(policy.get("max_connections") or 0),
+                "ip_whitelist": str(policy.get("ip_whitelist") or ""),
+                "rejected_connections": int(policy.get("rejected_total") or 0),
+                "access_policy": policy,
                 # A running IEC104 server owns its in-memory point snapshot.
                 # When stopped, use the monitor's shared database aggregate so
                 # the page still shows the configured point count.

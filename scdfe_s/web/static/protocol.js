@@ -107,14 +107,14 @@ function lockProtocolConfiguration(form) {
   }
   initPointTabs();
   const configs = {
-    "modbus-tcp": {slug:"modbus-tcp", fields:["mode","rtu_id","bind_ip","listen_port","remote_host","remote_port","unit_id","response_timeout","connect_timeout","retry_count","keep_alive"]},
-    "modbus-tcp-server": {slug:"modbus-tcp-server", fields:["rtu_id","bind_ip","listen_port","unit_id"]},
+    "modbus-tcp": {slug:"modbus-tcp", fields:["mode","rtu_id","bind_ip","listen_port","remote_host","remote_port","unit_id","max_connections","ip_whitelist","response_timeout","connect_timeout","retry_count","keep_alive"]},
+    "modbus-tcp-server": {slug:"modbus-tcp-server", fields:["rtu_id","bind_ip","listen_port","unit_id","max_connections","ip_whitelist"]},
     "modbus-rtu": {slug:"modbus-rtu", fields:["mode","rtu_id","serial_port","baudrate","bytesize","parity","stopbits","unit_id","response_timeout","retry_count"]},
     "modbus-rtu-server": {slug:"modbus-rtu-server", fields:["rtu_id","serial_port","baudrate","bytesize","parity","stopbits","unit_id","response_timeout","simulation"]},
     "can": {slug:"can", fields:["rtu_id","interface","channel","bitrate","data_bitrate","fd","receive_own_messages","receive_timeout","is_extended_id"]},
     "can-server": {slug:"can-server", fields:["rtu_id","interface","channel","bitrate","data_bitrate","fd","receive_own_messages","receive_timeout","request_id","response_id","response_data","simulation"]},
-    "opc-server": {slug:"opc-server", fields:["rtu_id","bind_ip","port","endpoint_path","namespace_uri","device_name","simulation"]},
-    "bacnet-server": {slug:"bacnet-server", fields:["rtu_id","bind_ip","bind_port","device_id","device_name","simulation"]},
+    "opc-server": {slug:"opc-server", fields:["rtu_id","bind_ip","port","endpoint_path","namespace_uri","device_name","max_connections","ip_whitelist","simulation"]},
+    "bacnet-server": {slug:"bacnet-server", fields:["rtu_id","bind_ip","bind_port","device_id","device_name","max_connections","ip_whitelist","simulation"]},
   };
   const cfg = configs[document.body.dataset.protocol];
   if (!cfg) return;  // IEC104 uses its own dashboard and the same form state.

@@ -18,6 +18,9 @@ import threading
 import time
 from typing import Any, Iterator
 from core import operation_audit as audit
+from core.channel_failover import ensure_failover_table, validate_backup_endpoint
+from core.connection_policy import parse_ip_whitelist, parse_max_connections
+from core.database_validation import COMPAT_APPEND_COLUMNS
 from core.rtdb_schema import RTDB_METADATA_TABLES, sync_embedded_schema
 from core.workspace_paths import default_database_path
 
@@ -468,7 +471,7 @@ class ScadaStore:
                     from core.monitor_changes import TABLES as MONITOR_TABLES
                     from core.command_trace import TABLES as COMMAND_TRACE_TABLES, ensure_schema as ensure_command_trace
                     unexpected_tables = (actual_tables - expected_tables -
-                                         {'_scada_schema', '_scada_rtu_version'} - SOE_TABLES - MONITOR_TABLES
+                                         {'_scada_schema', '_scada_rtu_version', '_scada_channel_failover'} - SOE_TABLES - MONITOR_TABLES
                                          - COMMAND_TRACE_TABLES - RTDB_METADATA_TABLES)
                     if unexpected_tables:
                         raise RuntimeError(
@@ -509,6 +512,7 @@ class ScadaStore:
                             if any(c['eng_name'] == 'rtu_id' for c in columns) and primary_keys[0] != 'rtu_id':
                                 connection.execute(f'CREATE INDEX {quote_identifier(name + "_rtu")} ON {quote_identifier(name)} (rtu_id)')
                         else:
+                            migrated = self._migrate_compat_columns(connection, name, payload)
                             self._validate_existing_table(connection, name, payload)
                             if not old:
                                 raise RuntimeError(
@@ -516,10 +520,16 @@ class ScadaStore:
                                     '请重新初始化数据库'
                                 )
                             if old[0] != fingerprint:
-                                raise RuntimeError(
-                                    f'数据库表 {name} 的 schema 指纹不一致；'
-                                    '请重新初始化数据库'
-                                )
+                                if migrated:
+                                    connection.execute(
+                                        "UPDATE _scada_schema SET fingerprint=? WHERE table_name=?",
+                                        (fingerprint, name),
+                                    )
+                                else:
+                                    raise RuntimeError(
+                                        f'数据库表 {name} 的 schema 指纹不一致；'
+                                        '请重新初始化数据库'
+                                    )
                             self._ensure_indexes(connection, name, payload)
                     # 非侵入式平滑补齐高频查询缺失索引（不改变 _scada_schema 表指纹，兼顾新旧生产库无缝启动）。
                     if "fes_rtu_define" in expected_tables:
@@ -535,6 +545,7 @@ class ScadaStore:
                     self._ensure_point_refresh_triggers(connection)
                     ensure_soe_schema(connection, simulator=self.application_id == int.from_bytes(b'SDFS', 'big'))
                     ensure_command_trace(connection, simulator=self.application_id == int.from_bytes(b'SDFS', 'big'))
+                    ensure_failover_table(connection)
                     connection.execute(
                         'INSERT OR IGNORE INTO _scada_rtu_version(rtu_id) SELECT rtu_id FROM fes_rtu_define'
                     )
@@ -559,6 +570,25 @@ class ScadaStore:
                 if attempt == 7:
                     raise
                 time.sleep(0.02 * (attempt + 1))
+
+    def _migrate_compat_columns(self, connection, name, payload) -> bool:
+        """对旧库中已知纯追加的带默认值列执行幂等 ALTER TABLE ADD COLUMN，保持零数据损失。"""
+        compat = COMPAT_APPEND_COLUMNS.get(name)
+        if not compat:
+            return False
+        actual = {row[1] for row in connection.execute(
+            f'PRAGMA table_info({quote_identifier(name)})'
+        )}
+        expected = {column['eng_name'] for column in payload['columns']} | {'_version'}
+        missing = expected - actual
+        extra = actual - expected
+        if not missing or extra or not missing.issubset(compat):
+            return False
+        by_name = {column['eng_name']: column for column in payload['columns']}
+        for col_name in [c['eng_name'] for c in payload['columns'] if c['eng_name'] in missing]:
+            col_def = self._column_definition(by_name[col_name])
+            connection.execute(f'ALTER TABLE {quote_identifier(name)} ADD COLUMN {col_def}')
+        return True
 
     def _validate_existing_table(self, connection, name, payload):
         """Require an existing table to match the current schema exactly."""
@@ -982,6 +1012,36 @@ class ScadaStore:
                     raise ApiError(400, '遥控/遥调功能码必须是 5、6、15 或 16')
 
     @staticmethod
+    def _validate_failover_and_security_row(table: str, values: dict[str, Any]) -> None:
+        """统一校验双 IP 主备参数与服务端连接数上限 / IP 白名单格式。"""
+        if any(k in values for k in ('backup_host', 'backup_port', 'failover_threshold')):
+            try:
+                host, port, threshold = validate_backup_endpoint(
+                    values.get('backup_host', ''),
+                    values.get('backup_port', 0),
+                    values.get('failover_threshold', 2),
+                )
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+            if 'backup_host' in values:
+                values['backup_host'] = host
+            if 'backup_port' in values:
+                values['backup_port'] = port
+            if 'failover_threshold' in values:
+                values['failover_threshold'] = threshold
+        if 'max_connections' in values and values['max_connections'] is not None:
+            try:
+                values['max_connections'] = parse_max_connections(values['max_connections'])
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+        if 'ip_whitelist' in values and values['ip_whitelist'] is not None:
+            try:
+                norm_wl, _ = parse_ip_whitelist(values['ip_whitelist'])
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+            values['ip_whitelist'] = norm_wl
+
+    @staticmethod
     def _validate_iec104_row(table: str, values: dict[str, Any], *, partial: bool) -> None:
         if table in {'fes_channel_iec104_define', 'fes_scdfe_t_define'}:
             if 'w' in values and 'k' in values and values['w'] > values['k']:
@@ -1209,6 +1269,7 @@ class ScadaStore:
             self._validate_can_row(canonical, result, partial=partial)
             self._validate_trans_row(canonical, result, partial=partial)
             self._validate_iec104_row(canonical, result, partial=partial)
+            self._validate_failover_and_security_row(canonical, result)
         return result
 
     def _key_values(
@@ -1672,7 +1733,12 @@ class ScadaStore:
             table.startswith('fes_channel_modbus_')
             or table.startswith('fes_channel_iec104_')
             or table.startswith('fes_channel_can')
-            or table in {'fes_scdfe_t_define', 'fes_scdfe_t_point_define'}
+            or table in {
+                'fes_channel_bacnet_define',
+                'fes_channel_opc_define',
+                'fes_scdfe_t_define',
+                'fes_scdfe_t_point_define',
+            }
         )
 
     def _apply_update(self, connection, change, if_match=None):
@@ -1693,6 +1759,7 @@ class ScadaStore:
         self._validate_iec104_row(table, merged, partial=False)
         self._validate_can_row(table, merged, partial=False)
         self._validate_trans_row(table, merged, partial=False)
+        self._validate_failover_and_security_row(table, merged)
         connection.execute(sql, params)
 
     def update_rows(self, updates, *, return_rows=False):
@@ -2419,6 +2486,50 @@ class ScadaStore:
             "failed": failed,
             "errors": errors,
         }
+
+    def switch_rtu_endpoint(
+        self,
+        rtu_id: int,
+        target_role: str,
+        *,
+        reason: str = "人工切换",
+    ) -> dict[str, Any]:
+        """登记单通道主/备 IP 人工切换指令并返回最新主备状态摘要。"""
+        from core.channel_failover import (
+            build_failover_summary,
+            read_dual_endpoint_config,
+            request_manual_switch,
+        )
+        rid = int(rtu_id)
+        with self.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                state_row = request_manual_switch(connection, rid, target_role, reason=reason)
+                cfg = read_dual_endpoint_config(connection, rid)
+                connection.commit()
+            except KeyError as exc:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise ApiError(404, str(exc), code="not_found") from exc
+            except ValueError as exc:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise ApiError(400, str(exc)) from exc
+            except Exception:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise
+        summary = build_failover_summary(cfg, state_row)
+        audit.emit(
+            "主备IP人工切换指令已登记",
+            operation="通道主备IP切换",
+            rtu_id=rid,
+            target_role=str(target_role).strip().lower(),
+            active_endpoint=summary.get("active_endpoint"),
+            primary_endpoint=summary.get("primary_endpoint"),
+            backup_endpoint=summary.get("backup_endpoint"),
+        )
+        return summary
 
     def export_points_csv(self, kind: str, *, rtu_id: int | None = None, search: str = "") -> bytes:
         """导出四遥点表 CSV（UTF-8 BOM + 公式注入防护）。"""

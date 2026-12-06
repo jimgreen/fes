@@ -7,8 +7,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import struct
+import subprocess
+import tempfile
+import threading
 
 from core.connection_history import describe_packet
 from core.web_http import send_static
@@ -1526,6 +1530,96 @@ def workbench_links_payload(handler, component: str) -> dict:
     }
 
 
+_MANUAL_PDF_LOCK = threading.Lock()
+
+
+def _find_headless_browser() -> str | None:
+    """探测本机可用于按 A4 版式打印 HTML 的无头浏览器路径。"""
+    candidates = [
+        os.environ.get("SCADA_PDF_BROWSER", "").strip(),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        shutil.which("msedge") or "",
+        shutil.which("google-chrome") or "",
+        shutil.which("chromium") or "",
+        shutil.which("chromium-browser") or "",
+    ]
+    for path in candidates:
+        if path and Path(path).is_file():
+            return path
+    return None
+
+
+def _ensure_manual_pdf(guide_html: Path, guide_pdf: Path) -> Path:
+    """确保 A4 版式 PDF 存在且不旧于源 HTML；过期或缺失时自动无头重渲染。"""
+    from scdfe_c.web.service import ApiError
+
+    html_mtime = guide_html.stat().st_mtime_ns
+    if guide_pdf.is_file() and guide_pdf.stat().st_size > 1024 and guide_pdf.stat().st_mtime_ns >= html_mtime:
+        return guide_pdf
+    with _MANUAL_PDF_LOCK:
+        if guide_pdf.is_file() and guide_pdf.stat().st_size > 1024 and guide_pdf.stat().st_mtime_ns >= html_mtime:
+            return guide_pdf
+        browser = _find_headless_browser()
+        if not browser:
+            if guide_pdf.is_file() and guide_pdf.stat().st_size > 1024:
+                return guide_pdf
+            raise ApiError(503, "当前环境未检测到 Chrome/Edge，且未预生成 A4 PDF 文件")
+        tmp_dir = Path(tempfile.mkdtemp(prefix="fes-manual-pdf-"))
+        tmp_pdf = guide_pdf.with_suffix(".pdf.tmp")
+        try:
+            res = subprocess.run(
+                [
+                    browser,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    f"--user-data-dir={tmp_dir}",
+                    "--no-pdf-header-footer",
+                    f"--print-to-pdf={tmp_pdf}",
+                    guide_html.resolve().as_uri(),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            if res.returncode == 0 and tmp_pdf.is_file() and tmp_pdf.stat().st_size > 1024:
+                os.replace(tmp_pdf, guide_pdf)
+                return guide_pdf
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            if tmp_pdf.is_file():
+                try:
+                    tmp_pdf.unlink()
+                except OSError:
+                    pass
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        if guide_pdf.is_file() and guide_pdf.stat().st_size > 1024:
+            return guide_pdf
+        raise ApiError(503, "生成 A4 版式 PDF 失败，请稍后重试")
+
+
+def _send_attachment_file(handler, file_path: Path, content_type: str, download_name: str) -> bool:
+    """以附件形式发送文档文件，支持 ETag / 304 校验。"""
+    st = file_path.stat()
+    etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+    headers = {
+        "Content-Disposition": f'attachment; filename="{download_name}"',
+        "ETag": etag,
+        "Cache-Control": "no-cache",
+    }
+    inm = handler.headers.get("If-None-Match") if handler.headers else None
+    if inm and (inm.strip() == etag or inm.strip() == "*"):
+        handler._send(304, content_type, b"", headers)
+        return True
+    handler._send(200, content_type, file_path.read_bytes(), headers)
+    return True
+
+
 def handle_ux_api(handler, parts, query, method, store, component):
     """统一分发操作审计、深度报文译码、全链路对账、三端互跳、权限会话与 WAL 整理路由。"""
     from scdfe_c.web.service import ApiError
@@ -1628,6 +1722,26 @@ def handle_ux_api(handler, parts, query, method, store, component):
                 handler.security_csp = orig_csp
             if orig_frame is not None:
                 handler.security_frame_options = orig_frame
+
+    if parts in (["manual-download"], ["manual.html"], ["manual.pdf"]):
+        if method != "GET":
+            raise ApiError(405, "说明书下载只支持 GET")
+        docs_dir = Path(__file__).resolve().parent.parent / "docs"
+        guide_html = docs_dir / "scdfe_usage_guide.html"
+        if not guide_html.is_file():
+            raise ApiError(404, "未找到使用说明源文件 docs/scdfe_usage_guide.html")
+        if parts == ["manual.pdf"]:
+            fmt = "pdf"
+        elif parts == ["manual.html"]:
+            fmt = "html"
+        else:
+            fmt = str(query.get("format") or "html").strip().lower()
+        if fmt == "html":
+            return _send_attachment_file(handler, guide_html, "text/html; charset=utf-8", "scdfe_usage_guide.html")
+        if fmt == "pdf":
+            guide_pdf = _ensure_manual_pdf(guide_html, docs_dir / "scdfe_usage_guide.pdf")
+            return _send_attachment_file(handler, guide_pdf, "application/pdf", "scdfe_usage_guide_A4.pdf")
+        raise ApiError(400, "不支持的下载格式，仅支持 html 或 pdf")
 
     if parts == ["dashboard-all"]:
         if method != "GET":

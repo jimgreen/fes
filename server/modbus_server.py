@@ -9,6 +9,7 @@ import asyncio
 import threading
 
 from .point_store import PointStore
+from core.connection_policy import ConnectionGuard
 from core.packet_trace import PacketTrace
 
 
@@ -31,11 +32,13 @@ def build_context(unit_id=1, size=1000):
 class ModbusAsyncServer(PacketTrace):
     """Run a pymodbus 3.x server on a dedicated event-loop thread."""
 
-    def __init__(self, context, *, tcp, log, host=None, port=None, serial=None, points=None, **serial_options):
+    def __init__(self, context, *, tcp, log, host=None, port=None, serial=None, points=None,
+                 max_connections=0, ip_whitelist="", **serial_options):
         self.context, self.tcp, self.log = context, tcp, log
         self.PACKET_PROTOCOL = "Modbus-TCP" if tcp else "Modbus-RTU"
         self.host, self.port, self.serial, self.serial_options = host, port, serial, serial_options
         self._packet_endpoint = f"listen={host}:{port}" if tcp else f"serial={serial}"
+        self._guard = ConnectionGuard(max_connections=max_connections, ip_whitelist=ip_whitelist)
         self.thread = None
         self.loop = None
         self.server = None
@@ -44,6 +47,20 @@ class ModbusAsyncServer(PacketTrace):
         self.connections = 0
         self._request_dispatch = None
         self.point_store = PointStore(points)
+
+    @property
+    def open_connection_count(self):
+        return int(self.connections)
+
+    def update_access_policy(self, *, max_connections=None, ip_whitelist=None):
+        """运行期热更新最大并发连接数与 IP 白名单，不中断既有合法连接。"""
+        self._guard.update(max_connections=max_connections, ip_whitelist=ip_whitelist)
+
+    def connection_policy_snapshot(self):
+        """返回连接准入策略与拒绝统计快照。"""
+        snap = self._guard.snapshot()
+        snap["open_connections"] = int(self.connections)
+        return snap
 
     def _on_datastore(self, operation):
         """Serialize Web-side mutations with the live protocol event loop."""
@@ -146,10 +163,20 @@ class ModbusAsyncServer(PacketTrace):
             self.server = ModbusTcpServer(**kwargs)
             self.server.callback_new_connection = lambda: OwnedRequestHandler(self.server, self._request_dispatch)
             history = self._start_connection_history()
-            if history:
-                from core.connection_trace import observe_protocol
-                factory = self.server.callback_new_connection
-                self.server.callback_new_connection = lambda: observe_protocol(factory(), *history)
+            from core.connection_trace import guard_protocol
+            factory = self.server.callback_new_connection
+
+            def _on_reject(peer, reason, detail):
+                self._business('Modbus拒绝客户端接入', 链路=self._packet_endpoint, 对端=str(peer), 原因=detail, 原因码=reason)
+                self.log("WARNING", f"Modbus-TCP 拒绝客户端接入 {peer}：{detail}")
+
+            self.server.callback_new_connection = lambda: guard_protocol(
+                factory(),
+                self._guard,
+                count_getter=lambda: self.connections,
+                history=history,
+                on_reject=_on_reject,
+            )
         else:
             kwargs.update({"port": self.serial, **self.serial_options})
             self.server = ModbusSerialServer(**kwargs)
