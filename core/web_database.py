@@ -76,12 +76,9 @@ def database_request(method):
 def selection_file(role, host, port, *, workspace_root=None, runtime_name=None, scene_name=None):
     """返回 Web 选库偏好文件路径，统一存放在 `<workspace_root>/.scdfe/` 内。"""
     root = resolve_workspace_root(workspace_root)
-    if runtime_name is not None or scene_name is not None:
-        rt = resolve_runtime_name(runtime_name)
-        sc = resolve_scene_name(scene_name)
-        raw_key = f'{host}:{port}:{rt}:{sc}'
-    else:
-        raw_key = f'{host}:{port}'
+    rt = resolve_runtime_name(runtime_name)
+    sc = resolve_scene_name(scene_name)
+    raw_key = f'{host}:{port}:{rt}:{sc}'
     key = hashlib.sha256(raw_key.encode()).hexdigest()[:12]
     return root / '.scdfe' / f'web_database_{role}_{key}.json'
 
@@ -229,7 +226,7 @@ class DatabaseSelectionMixin:
         directory = Path(relative).parent.as_posix() if relative else '.'
         ctx = infer_workspace_context(current, self._database_base_directory)
         runtimes = list_runtimes(self._database_base_directory)
-        active_runtime = ctx['runtime_name'] or (runtimes[0] if runtimes else DEFAULT_RUNTIME_NAME)
+        active_runtime = ctx['runtime_name'] or (runtimes[0] if runtimes else resolve_runtime_name())
         scenes = list_scenes(self._database_base_directory, active_runtime) if active_runtime else []
         return dict(
             database=relative,
@@ -240,6 +237,8 @@ class DatabaseSelectionMixin:
             workspace_root=str(self._database_base_directory),
             runtime_name=ctx['runtime_name'],
             scene_name=ctx['scene_name'],
+            default_runtime_name=resolve_runtime_name(),
+            default_scene_name=resolve_scene_name(),
             sqldb_directory=ctx['sqldb_directory'],
             runtimes=runtimes,
             scenes=scenes,

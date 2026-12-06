@@ -14,7 +14,12 @@ class SimulatorStore(ScadaStore):
 
     def __init__(self, db_path=DEFAULT_DB, schema_dir=SCHEMA_DIR, **kwargs):
         path = Path(db_path).resolve()
-        for protected in (SYSTEM_DB.resolve(), _LEGACY_SYSTEM_DB.resolve()):
+        protected_paths = (
+            SYSTEM_DB.resolve(),
+            default_database_path("c").resolve(),
+            _LEGACY_SYSTEM_DB.resolve(),
+        )
+        for protected in protected_paths:
             if path == protected or (path.exists() and protected.exists() and path.samefile(protected)):
                 raise ValueError("scdfe_s 不能打开 C/T 业务库；请使用独立的 scdfe_s.db")
         if path.name.lower() in _FORBIDDEN_BUSINESS_FILENAMES:

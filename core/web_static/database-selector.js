@@ -80,7 +80,9 @@
     $('.database-current').textContent = current.relative_database || current.database;
     $('.database-current').title = '当前数据库';
     input.title = '相对于工作区根目录，使用 / 分隔';
-    input.placeholder = 'realtime/qinling/sqldb/fes/' + defaultRoleFile;
+    const placeholderRuntime = current.runtime_name || current.default_runtime_name || 'realtime';
+    const placeholderScene = current.scene_name || current.default_scene_name || 'scene';
+    input.placeholder = placeholderRuntime + '/' + placeholderScene + '/sqldb/fes/' + defaultRoleFile;
 
     function fillSelect(select, values, selected, emptyLabel) {
       select.replaceChildren();

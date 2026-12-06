@@ -489,12 +489,25 @@ def seed_protocol_test_data(store: ScadaStore, *, replicas: int = RTU_REPLICAS) 
     }
 
 
-def main():
+def main(argv: list[str] | None = None):
+    from core.workspace_paths import add_workspace_arguments, resolve_cli_database
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--db", type=Path, default=None, help="SQLite 数据库路径；省略时按工作区与场景定位")
+    add_workspace_arguments(parser)
     parser.add_argument("--replicas", type=int, default=RTU_REPLICAS)
     parser.add_argument("--report", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    try:
+        _, args.db = resolve_cli_database(
+            "c",
+            args.db,
+            workspace_root=args.workspace_root,
+            runtime_name=args.runtime_name,
+            scene_name=args.scene_name,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.db.is_file():
         parser.error(f"数据库不存在，请先通过 scdfe_c.web.server 初始化: {args.db}")
     report = seed_protocol_test_data(ScadaStore(args.db), replicas=args.replicas)

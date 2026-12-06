@@ -19,7 +19,7 @@ from scdfe_c.web.service import SCHEMA_DIR
 from scdfe_s.database import DEFAULT_DB, SimulatorStore
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     from core.workspace_paths import add_workspace_arguments, resolve_cli_database
     parser = argparse.ArgumentParser(description="IEC 60870-5-104 SCADA test server")
     parser.add_argument("--db", type=Path, default=None)
@@ -30,14 +30,17 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=2404)
     parser.add_argument("--tick-rate-ms", type=int, default=100)
     parser.add_argument("--max-connections", type=int, default=0)
-    args = parser.parse_args()
-    _, db_path = resolve_cli_database(
-        "s",
-        args.db,
-        workspace_root=args.workspace_root,
-        runtime_name=args.runtime_name,
-        scene_name=args.scene_name,
-    )
+    args = parser.parse_args(argv)
+    try:
+        _, db_path = resolve_cli_database(
+            "s",
+            args.db,
+            workspace_root=args.workspace_root,
+            runtime_name=args.runtime_name,
+            scene_name=args.scene_name,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     store = SimulatorStore(db_path, args.schema_dir)
     config_directory = tempfile.TemporaryDirectory(prefix='scdfe-s-iec104-cli-')
     service = IEC104Service(store, config_path=Path(config_directory.name) / 'service.json')

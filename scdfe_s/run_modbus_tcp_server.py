@@ -17,11 +17,11 @@ from scdfe_s._runner import (
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Modbus TCP SCADA 主站/服务端测试通道")
     add_common_arguments(parser, modes=("master", "server"))
     add_tcp_arguments(parser)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     factory = tcp_server_service if args.mode == "server" else tcp_service
     return run_service(
         factory,

@@ -6,10 +6,13 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import config as project_config
 from core.web_database import resolve_web_database_args, selection_file
 from core.workspace_paths import (
     ENV_RUNTIME_NAME,
@@ -23,6 +26,9 @@ from core.workspace_paths import (
     list_runtimes,
     list_scenes,
     resolve_cli_database,
+    resolve_runtime_name,
+    resolve_scene_name,
+    resolve_workspace_root,
     validate_segment,
 )
 from scdfe_c.web.service import ScadaStore
@@ -216,6 +222,158 @@ class WorkspacePathsTests(unittest.TestCase):
             self.assertFalse((source_dir / "web_database_c_123456.json").exists())
             self.assertFalse((source_dir / "test_protocol_schema.db").exists())
             self.assertFalse((repo_dir / ".tmp_junk.py").exists())
+
+    def test_config_py_drives_defaults_and_cli_overrides(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            cfg_ws = base / "cfg_ws"
+            cli_ws = base / "cli_ws"
+            cfg_ws.mkdir()
+            cli_ws.mkdir()
+            clean_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {ENV_WORKSPACE_ROOT, ENV_RUNTIME_NAME, ENV_SCENE_NAME}
+            }
+            with patch.dict(os.environ, clean_env, clear=True), \
+                 patch.object(project_config, "WORKSPACE", cfg_ws), \
+                 patch.object(project_config, "RUNTIME", "simulation"), \
+                 patch.object(project_config, "SCENE", "taibai"):
+                # 未传命令行参数时直接读取 config.py 配置
+                self.assertEqual(resolve_workspace_root(), cfg_ws.resolve())
+                self.assertEqual(resolve_runtime_name(), "simulation")
+                self.assertEqual(resolve_scene_name(), "taibai")
+                self.assertEqual(
+                    default_database_path("c"),
+                    (cfg_ws / "simulation" / "taibai" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
+                )
+
+                # 通过 --workspace / --scene 显式指定时优先采用指定值，未指定项仍回落 config.py
+                parser = argparse.ArgumentParser()
+                add_workspace_arguments(parser)
+                args_only_scene = parser.parse_args(["--scene", "huashan"])
+                _, db_only_scene = resolve_cli_database(
+                    "s",
+                    None,
+                    workspace_root=args_only_scene.workspace_root,
+                    runtime_name=args_only_scene.runtime_name,
+                    scene_name=args_only_scene.scene_name,
+                )
+                self.assertEqual(
+                    db_only_scene,
+                    (cfg_ws / "simulation" / "huashan" / "sqldb" / "fes" / "scdfe_s.db").resolve(),
+                )
+
+                args_both = parser.parse_args(["--workspace", str(cli_ws), "--scene", "zhongnan"])
+                _, db_both = resolve_cli_database(
+                    "c",
+                    None,
+                    workspace_root=args_both.workspace_root,
+                    runtime_name=args_both.runtime_name,
+                    scene_name=args_both.scene_name,
+                )
+                self.assertEqual(
+                    db_both,
+                    (cli_ws / "simulation" / "zhongnan" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
+                )
+
+                # config.WORKSPACE 为相对路径时，相对于仓库根目录解析
+                with patch.object(project_config, "WORKSPACE", "../rel_workspace_check"):
+                    self.assertEqual(
+                        project_config.get_workspace_root(),
+                        (project_config.REPO_ROOT / "../rel_workspace_check").resolve(),
+                    )
+
+    def test_web_selection_isolated_when_config_scene_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "ws"
+            root.mkdir()
+            clean_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {ENV_WORKSPACE_ROOT, ENV_RUNTIME_NAME, ENV_SCENE_NAME}
+            }
+            with patch.dict(os.environ, clean_env, clear=True), \
+                 patch.object(project_config, "WORKSPACE", root), \
+                 patch.object(project_config, "RUNTIME", "realtime"):
+                with patch.object(project_config, "SCENE", "scene_a"):
+                    pref_a = selection_file("c", "127.0.0.1", 8977)
+                with patch.object(project_config, "SCENE", "scene_b"):
+                    pref_b = selection_file("c", "127.0.0.1", 8977)
+                self.assertNotEqual(pref_a, pref_b)
+
+    def test_scdfe_s_migrate_respects_config_and_cli_workspace_scene(self):
+        import scdfe_s.migrate as s_migrate
+
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            cfg_ws = base / "cfg_ws"
+            cli_ws = base / "cli_ws"
+            cfg_c = cfg_ws / "realtime" / "alpha" / "sqldb" / "fes" / "scdfe_c.db"
+            cli_c = cli_ws / "realtime" / "beta" / "sqldb" / "fes" / "scdfe_c.db"
+            cfg_c.parent.mkdir(parents=True)
+            cli_c.parent.mkdir(parents=True)
+            with closing(ScadaStore(cfg_c)) as store:
+                store.create_row("fes_rtu_define", {"rtu_id": 1, "name": "alpha_rtu", "channel_id": 1, "channel_type": "iec104"})
+                store.create_row("fes_channel_iec104_define", {"id": 1, "channel_id": 1, "rtu_addr": 1})
+            with closing(ScadaStore(cli_c)) as store:
+                store.create_row("fes_rtu_define", {"rtu_id": 2, "name": "beta_rtu", "channel_id": 2, "channel_type": "iec104"})
+                store.create_row("fes_channel_iec104_define", {"id": 2, "channel_id": 2, "rtu_addr": 2})
+
+            clean_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {ENV_WORKSPACE_ROOT, ENV_RUNTIME_NAME, ENV_SCENE_NAME}
+            }
+            with patch.dict(os.environ, clean_env, clear=True), \
+                 patch.object(project_config, "WORKSPACE", cfg_ws), \
+                 patch.object(project_config, "RUNTIME", "realtime"), \
+                 patch.object(project_config, "SCENE", "alpha"):
+                # 不带参数：自动使用 config.py 的 alpha 场景
+                s_migrate.main([])
+                cfg_s = cfg_ws / "realtime" / "alpha" / "sqldb" / "fes" / "scdfe_s.db"
+                self.assertTrue(cfg_s.is_file())
+                with closing(SimulatorStore(cfg_s)) as store:
+                    self.assertEqual(store.get_row("fes_rtu_define", [1])["name"], "alpha_rtu")
+
+                # 带参数：优先使用命令行指定的 workspace 与 scene
+                s_migrate.main(["--workspace", str(cli_ws), "--scene", "beta"])
+                cli_s = cli_ws / "realtime" / "beta" / "sqldb" / "fes" / "scdfe_s.db"
+                self.assertTrue(cli_s.is_file())
+                with closing(SimulatorStore(cli_s)) as store:
+                    self.assertEqual(store.get_row("fes_rtu_define", [2])["name"], "beta_rtu")
+
+    def test_all_entrypoints_expose_workspace_and_scene_cli_options(self):
+        modules = [
+            "scdfe_c",
+            "scdfe_c.command_server",
+            "scdfe_c.web.server",
+            "scdfe_c.web.seed_protocol_test_data",
+            "scdfe_s",
+            "scdfe_s.web.server",
+            "scdfe_s.run_iec104_server",
+            "scdfe_s.run_modbus_tcp_server",
+            "scdfe_s.run_modbus_rtu_server",
+            "scdfe_s.run_can_server",
+            "scdfe_s.migrate",
+            "scdfe_t",
+            "scdfe_t.web.server",
+            "tools.migrate_db_workspace",
+        ]
+        for module_name in modules:
+            with self.subTest(module=module_name):
+                proc = subprocess.run(
+                    [sys.executable, "-m", module_name, "--help"],
+                    cwd=str(project_config.REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=f"{module_name} --help 失败: {proc.stderr}")
+                self.assertIn("--workspace", proc.stdout)
+                self.assertIn("--scene", proc.stdout)
+                self.assertIn("--runtime", proc.stdout)
 
 
 if __name__ == "__main__":

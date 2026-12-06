@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
+from core.workspace_paths import add_workspace_arguments, default_database_path, resolve_cli_database
 from scdfe_c.web.service import DEFAULT_DB as SYSTEM_DB, KIND_TABLES, quote_identifier
 from scdfe_s.database import DEFAULT_DB, SimulatorStore
 
@@ -16,7 +17,7 @@ def copy_definitions(source, destination):
     destination = Path(destination).resolve()
     if destination.exists():
         raise FileExistsError(f"目标库已存在，不会覆盖：{destination}")
-    if destination == SYSTEM_DB.resolve():
+    if destination in {SYSTEM_DB.resolve(), default_database_path("c").resolve()}:
         raise ValueError("目标不能是 C/T 业务库")
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Publish only a closed and complete SQLite file. link() fails atomically
@@ -91,16 +92,34 @@ def copy_definitions(source, destination):
     return {"tables": counts, "skipped_unbound_rtus": unbound}
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="从源库只读复制通道、四遥点和规约映射，以初始化 S 专库")
-    parser.add_argument("--source", type=Path, default=SYSTEM_DB)
-    parser.add_argument("--destination", type=Path, default=DEFAULT_DB)
-    args = parser.parse_args()
+    parser.add_argument("--source", type=Path, default=None, help="源 C/T 业务库路径；省略时按工作区与场景定位")
+    parser.add_argument("--destination", type=Path, default=None, help="目标 S 专库路径；省略时按工作区与场景定位")
+    add_workspace_arguments(parser)
+    args = parser.parse_args(argv)
     try:
-        result = copy_definitions(args.source, args.destination)
+        _, source_db = resolve_cli_database(
+            "c",
+            args.source,
+            workspace_root=args.workspace_root,
+            runtime_name=args.runtime_name,
+            scene_name=args.scene_name,
+        )
+        _, destination_db = resolve_cli_database(
+            "s",
+            args.destination,
+            workspace_root=args.workspace_root,
+            runtime_name=args.runtime_name,
+            scene_name=args.scene_name,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        result = copy_definitions(source_db, destination_db)
     except (OSError, ValueError, sqlite3.Error) as exc:
         parser.exit(1, f"{exc}\n")
-    print(json.dumps({"source": str(args.source.resolve()), "destination": str(args.destination.resolve()),
+    print(json.dumps({"source": str(source_db.resolve()), "destination": str(destination_db.resolve()),
                       **result}, ensure_ascii=False))
 
 

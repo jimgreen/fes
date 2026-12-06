@@ -3,10 +3,8 @@
 数据库路径遵循统一结构：
     <workspace_root>/<runtime_name>/<scene_name>/sqldb/fes/<role_db>.db
 
-其中：
-- ``workspace_root``：工作区根目录（默认 ``D:\\codex\\workspace``，环境变量 ``SCDFE_WORKSPACE_ROOT``）
-- ``runtime_name``：运行态名称，如 ``realtime`` / ``simulation``（默认 ``realtime``，环境变量 ``SCDFE_RUNTIME_NAME``）
-- ``scene_name``：场景名称，如 ``qinling``（默认 ``qinling``，环境变量 ``SCDFE_SCENE_NAME``）
+其中默认值统一来源于仓库根目录 ``config.py``（``WORKSPACE`` / ``RUNTIME`` / ``SCENE``），
+解析优先级为：命令行显式参数 > 环境变量 > ``config.py`` 配置值。
 """
 from __future__ import annotations
 
@@ -15,13 +13,15 @@ import os
 from pathlib import Path
 import stat
 
+import config as project_config
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEGACY_REPO_DB_DIR = REPO_ROOT / "db"
 
-DEFAULT_WORKSPACE_ROOT = Path(__file__).resolve().parents[2] / "workspace"
-DEFAULT_RUNTIME_NAME = "realtime"
-DEFAULT_SCENE_NAME = "qinling"
+DEFAULT_WORKSPACE_ROOT = project_config.get_workspace_root()
+DEFAULT_RUNTIME_NAME = project_config.get_runtime_name()
+DEFAULT_SCENE_NAME = project_config.get_scene_name()
 SQLDB_RELATIVE_PARTS = ("sqldb", "fes")
 
 ENV_WORKSPACE_ROOT = "SCDFE_WORKSPACE_ROOT"
@@ -55,28 +55,28 @@ def validate_segment(value: str, label: str) -> str:
 
 
 def resolve_workspace_root(workspace_root: str | Path | None = None) -> Path:
-    """解析工作区根目录，优先级：显式参数 > 环境变量 > 默认值。"""
+    """解析工作区根目录，优先级：显式参数 > 环境变量 > config.py 配置值。"""
     raw = workspace_root
     if raw is None:
         env_value = os.environ.get(ENV_WORKSPACE_ROOT, "").strip()
-        raw = Path(env_value) if env_value else DEFAULT_WORKSPACE_ROOT
-    return Path(raw).resolve()
+        raw = Path(env_value) if env_value else project_config.get_workspace_root()
+    return Path(raw).expanduser().resolve()
 
 
 def resolve_runtime_name(runtime_name: str | None = None) -> str:
-    """解析运行态名称，优先级：显式参数 > 环境变量 > 默认值。"""
+    """解析运行态名称，优先级：显式参数 > 环境变量 > config.py 配置值。"""
     if runtime_name is not None:
         return validate_segment(runtime_name, "运行态名称")
     env_value = os.environ.get(ENV_RUNTIME_NAME, "").strip()
-    return validate_segment(env_value or DEFAULT_RUNTIME_NAME, "运行态名称")
+    return validate_segment(env_value or project_config.get_runtime_name(), "运行态名称")
 
 
 def resolve_scene_name(scene_name: str | None = None) -> str:
-    """解析场景名称，优先级：显式参数 > 环境变量 > 默认值。"""
+    """解析场景名称，优先级：显式参数 > 环境变量 > config.py 配置值。"""
     if scene_name is not None:
         return validate_segment(scene_name, "场景名称")
     env_value = os.environ.get(ENV_SCENE_NAME, "").strip()
-    return validate_segment(env_value or DEFAULT_SCENE_NAME, "场景名称")
+    return validate_segment(env_value or project_config.get_scene_name(), "场景名称")
 
 
 def database_directory(
@@ -108,25 +108,30 @@ def default_database_path(
 
 def add_workspace_arguments(parser: argparse.ArgumentParser) -> None:
     """为 CLI / Web 解析器统一注册工作区根目录、运行态名称、场景名称三个参数。"""
+    default_workspace = project_config.get_workspace_root()
+    default_runtime = project_config.get_runtime_name()
+    default_scene = project_config.get_scene_name()
     parser.add_argument(
+        "--workspace",
         "--workspace-root",
+        dest="workspace_root",
         type=Path,
         default=None,
-        help=f"工作区根目录（环境变量 {ENV_WORKSPACE_ROOT}，默认 {DEFAULT_WORKSPACE_ROOT}）",
+        help=f"工作区根目录（环境变量 {ENV_WORKSPACE_ROOT}，未指定时取 config.py: {default_workspace}）",
     )
     parser.add_argument(
-        "--runtime-name",
         "--runtime",
+        "--runtime-name",
         dest="runtime_name",
         default=None,
-        help=f"运行态名称，如 realtime/simulation（环境变量 {ENV_RUNTIME_NAME}，默认 {DEFAULT_RUNTIME_NAME}）",
+        help=f"运行态名称，如 realtime/simulation（环境变量 {ENV_RUNTIME_NAME}，未指定时取 config.py: {default_runtime}）",
     )
     parser.add_argument(
-        "--scene-name",
         "--scene",
+        "--scene-name",
         dest="scene_name",
         default=None,
-        help=f"场景名称，如 qinling（环境变量 {ENV_SCENE_NAME}，默认 {DEFAULT_SCENE_NAME}）",
+        help=f"场景名称，如 qinling（环境变量 {ENV_SCENE_NAME}，未指定时取 config.py: {default_scene}）",
     )
 
 
