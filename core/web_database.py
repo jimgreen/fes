@@ -114,15 +114,27 @@ def selected_database(path, explicit, default, *, base_directory=None, workspace
 
 def resolve_web_database_args(role, args):
     """根据三参数（workspace_root/runtime_name/scene_name）与 --db/偏好解析 Web 启动库。"""
+    import config as project_config
+
     root = resolve_workspace_root(getattr(args, 'workspace_root', None))
     runtime_name = getattr(args, 'runtime_name', None)
     scene_name = getattr(args, 'scene_name', None)
     explicit_context = runtime_name is not None or scene_name is not None
     default_db = default_database_path(role, root, runtime_name, scene_name)
+    raw_host = getattr(args, 'host', None)
+    raw_port = getattr(args, 'port', None)
+    service_key = f'scdfe_{role}'
+    resolved_host = project_config.get_host(raw_host)
+    if raw_port is None:
+        resolved_port = project_config.get_port(service_key)
+    elif not isinstance(raw_port, bool) and int(raw_port) == 0:
+        resolved_port = 0
+    else:
+        resolved_port = project_config.get_port(service_key, override=raw_port)
     preference = selection_file(
         role,
-        args.host,
-        args.port,
+        resolved_host,
+        resolved_port,
         workspace_root=root,
         runtime_name=runtime_name,
         scene_name=scene_name,

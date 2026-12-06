@@ -6,8 +6,31 @@
   // server later; its token must never be adopted by an already open editor.
   const databaseReady = nativeFetch('/api/database').then(r => r.ok ? r.json() : null).catch(() => null);
   window.scadaDatabaseReady = databaseReady;
-  const id = () => crypto.randomUUID?.() || [...crypto.getRandomValues(new Uint8Array(16))]
-    .map(value => value.toString(16).padStart(2, '0')).join('');
+  /** 兼容非 HTTPS 局域网环境的 RFC 4122 v4 UUID 生成器。 */
+  const safeRandomUUID = () => {
+    const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+    if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+      try {
+        return cryptoObj.randomUUID();
+      } catch (_) {
+        // 非安全上下文等场景下回退至 getRandomValues / Math.random
+      }
+    }
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      cryptoObj.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
+      const rand = (Math.random() * 16) | 0;
+      const val = ch === 'x' ? rand : ((rand & 0x3) | 0x8);
+      return val.toString(16);
+    });
+  };
+  const id = safeRandomUUID;
   const tab = id();
   let gesture = {label: '页面脚本', at: 0};
   const mark = (event) => {

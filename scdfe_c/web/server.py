@@ -33,7 +33,8 @@ from core.web_database import (
     selected_database,
     selection_file,
 )
-from core.workspace_paths import add_workspace_arguments
+import config as project_config
+from core.workspace_paths import add_workspace_arguments, default_database_path
 from core import operation_audit as audit
 from core.web_http import (
     BaseScadaHandlerMixin,
@@ -850,22 +851,39 @@ class ScadaHTTPServer(DatabaseSelectionMixin, ThreadingHTTPServer):
             self._resources.close()
 
 
-def make_server(host="127.0.0.1", port=8877, *, db_path=DEFAULT_DB, schema_dir=SCHEMA_DIR, selection_path=None, workspace_root=None):
-    return ScadaHTTPServer((host, port), db_path=db_path, schema_dir=schema_dir, selection_path=selection_path, workspace_root=workspace_root)
+def _resolve_bind_port(port, service: str = "scdfe_c") -> int:
+    """解析服务监听端口：显式 0 原样保留以兼容测试随机端口，未指定时回退 config.py。"""
+    if port is None or (isinstance(port, str) and not port.strip()):
+        return project_config.get_port(service)
+    if isinstance(port, bool):
+        return project_config.get_port(service, override=port)
+    if str(port).strip() == "0":
+        return 0
+    return project_config.get_port(service, override=port)
+
+
+def make_server(host=None, port=None, *, db_path=None, schema_dir=SCHEMA_DIR, selection_path=None, workspace_root=None):
+    resolved_host = project_config.get_host(host)
+    resolved_port = _resolve_bind_port(port, "scdfe_c")
+    resolved_db = default_database_path("c", workspace_root=workspace_root) if db_path is None else db_path
+    return ScadaHTTPServer((resolved_host, resolved_port), db_path=resolved_db, schema_dir=schema_dir, selection_path=selection_path, workspace_root=workspace_root)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="SCADA definitions and RTU data web service")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8877)
+    parser.add_argument("--host", default=None, help=f"服务监听主机地址（未指定时取 config.HOST: {project_config.get_host()}）")
+    parser.add_argument("--port", type=int, default=None, help=f"服务监听端口（未指定时取 config.PORTS['scdfe_c']: {project_config.get_port('scdfe_c')}）")
     parser.add_argument("--db", type=Path, default=None, help="数据库路径（相对于工作区根目录）；省略时按三参数或Web选择定位")
     parser.add_argument("--schema-dir", type=Path, default=SCHEMA_DIR)
     add_workspace_arguments(parser)
     args = parser.parse_args(argv)
+    args.host = project_config.get_host(args.host)
+    args.port = _resolve_bind_port(args.port, "scdfe_c")
     logging.basicConfig(level=logging.INFO)
     workspace_root, preference, database = resolve_web_database_args('c', args)
     server = make_server(args.host, args.port, db_path=database, schema_dir=args.schema_dir, selection_path=preference, workspace_root=workspace_root)
-    print(f"SCADA web: http://{args.host}:{args.port}/", flush=True)
+    bound_host, bound_port = server.server_address[:2]
+    print(f"SCADA web: http://{bound_host}:{bound_port}/", flush=True)
     print(f"SQLite: {server.store.db_path}", flush=True)
     try:
         server.serve_forever()

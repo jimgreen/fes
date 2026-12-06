@@ -55,28 +55,24 @@ def validate_segment(value: str, label: str) -> str:
 
 
 def resolve_workspace_root(workspace_root: str | Path | None = None) -> Path:
-    """解析工作区根目录，优先级：显式参数 > 环境变量 > config.py 配置值。"""
-    raw = workspace_root
-    if raw is None:
-        env_value = os.environ.get(ENV_WORKSPACE_ROOT, "").strip()
-        raw = Path(env_value) if env_value else project_config.get_workspace_root()
-    return Path(raw).expanduser().resolve()
+    """解析工作区根目录，优先级：显式参数 > configure() 覆盖 > 环境变量 > config.py 配置值。"""
+    if workspace_root is not None:
+        return Path(workspace_root).expanduser().resolve()
+    return project_config.get_workspace().expanduser().resolve()
 
 
 def resolve_runtime_name(runtime_name: str | None = None) -> str:
-    """解析运行态名称，优先级：显式参数 > 环境变量 > config.py 配置值。"""
+    """解析运行态名称，优先级：显式参数 > configure() 覆盖 > 环境变量 > config.py 配置值。"""
     if runtime_name is not None:
         return validate_segment(runtime_name, "运行态名称")
-    env_value = os.environ.get(ENV_RUNTIME_NAME, "").strip()
-    return validate_segment(env_value or project_config.get_runtime_name(), "运行态名称")
+    return validate_segment(project_config.get_runtime(), "运行态名称")
 
 
 def resolve_scene_name(scene_name: str | None = None) -> str:
-    """解析场景名称，优先级：显式参数 > 环境变量 > config.py 配置值。"""
+    """解析场景名称，优先级：显式参数 > configure() 覆盖 > 环境变量 > config.py 配置值。"""
     if scene_name is not None:
         return validate_segment(scene_name, "场景名称")
-    env_value = os.environ.get(ENV_SCENE_NAME, "").strip()
-    return validate_segment(env_value or project_config.get_scene_name(), "场景名称")
+    return validate_segment(project_config.get_scene(), "场景名称")
 
 
 def database_directory(
@@ -108,30 +104,32 @@ def default_database_path(
 
 def add_workspace_arguments(parser: argparse.ArgumentParser) -> None:
     """为 CLI / Web 解析器统一注册工作区根目录、运行态名称、场景名称三个参数。"""
-    default_workspace = project_config.get_workspace_root()
-    default_runtime = project_config.get_runtime_name()
-    default_scene = project_config.get_scene_name()
+    default_workspace = project_config.get_workspace()
+    default_runtime = project_config.get_runtime()
+    default_scene = project_config.get_scene()
     parser.add_argument(
         "--workspace",
         "--workspace-root",
+        "--workspace-dir",
         dest="workspace_root",
         type=Path,
         default=None,
-        help=f"工作区根目录（环境变量 {ENV_WORKSPACE_ROOT}，未指定时取 config.py: {default_workspace}）",
+        help=f"工作区根目录（环境变量 FES_WORKSPACE/{ENV_WORKSPACE_ROOT}，未指定时取 config.py: {default_workspace}）",
     )
     parser.add_argument(
         "--runtime",
         "--runtime-name",
         dest="runtime_name",
         default=None,
-        help=f"运行态名称，如 realtime/simulation（环境变量 {ENV_RUNTIME_NAME}，未指定时取 config.py: {default_runtime}）",
+        help=f"运行态名称，如 realtime/simulation（环境变量 FES_RUNTIME/{ENV_RUNTIME_NAME}，未指定时取 config.py: {default_runtime}）",
     )
     parser.add_argument(
         "--scene",
         "--scene-name",
+        "--scenario",
         dest="scene_name",
         default=None,
-        help=f"场景名称，如 qinling（环境变量 {ENV_SCENE_NAME}，未指定时取 config.py: {default_scene}）",
+        help=f"场景名称，如 qinling（环境变量 FES_SCENE/{ENV_SCENE_NAME}，未指定时取 config.py: {default_scene}）",
     )
 
 

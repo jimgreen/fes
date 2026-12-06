@@ -14,6 +14,7 @@ import tempfile
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import config as project_config
 from scdfe_s.web.iec104_service import IEC104Service
 from scdfe_c.web.service import SCHEMA_DIR
 from scdfe_s.database import DEFAULT_DB, SimulatorStore
@@ -26,11 +27,12 @@ def main(argv: list[str] | None = None) -> None:
     add_workspace_arguments(parser)
     parser.add_argument("--schema-dir", type=Path, default=SCHEMA_DIR)
     parser.add_argument("--rtu-id", type=int, required=True)
-    parser.add_argument("--bind-ip", default="127.0.0.1")
+    parser.add_argument("--bind-ip", default=None, help=f"服务端监听地址（未指定时取 config.HOST: {project_config.get_host()}）")
     parser.add_argument("--port", type=int, default=2404)
     parser.add_argument("--tick-rate-ms", type=int, default=100)
     parser.add_argument("--max-connections", type=int, default=0)
     args = parser.parse_args(argv)
+    bind_ip = project_config.get_host(args.bind_ip)
     try:
         _, db_path = resolve_cli_database(
             "s",
@@ -53,10 +55,10 @@ def main(argv: list[str] | None = None) -> None:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, stop)
     try:
-        service.configure(dict(rtu_id=args.rtu_id, bind_ip=args.bind_ip, port=args.port,
+        service.configure(dict(rtu_id=args.rtu_id, bind_ip=bind_ip, port=args.port,
                                tick_rate_ms=args.tick_rate_ms, max_connections=args.max_connections))
         service.start()
-        print(f"IEC104 server listening on {args.bind_ip}:{args.port} RTU={args.rtu_id}", flush=True)
+        print(f"IEC104 server listening on {bind_ip}:{args.port} RTU={args.rtu_id}", flush=True)
         stopped.wait()
     finally:
         service.close()

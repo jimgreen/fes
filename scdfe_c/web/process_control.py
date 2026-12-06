@@ -103,8 +103,9 @@ class ProcessController:
             if getattr(exc, "code", None) != "not_found":
                 raise
             try:
+                import config as project_config
                 row = self.store.create_row(COMMAND_TABLE, {
-                    "id": 1, "bind_host": "127.0.0.1", "bind_port": 8890,
+                    "id": 1, "bind_host": project_config.get_host(), "bind_port": project_config.get_port("command"),
                     "auth_token": secrets.token_urlsafe(32), "process_enable": 0,
                     "log_retention_hours": 720,
                 })
@@ -349,13 +350,16 @@ class ProcessController:
             # owns endpoint-specific retention, while the control row owns
             # the shared log root.
             control = ensure_control_row(self.store)
+            import config as project_config
             # 令牌由子进程直接从数据库读取，严禁通过命令行明文 --token 暴露在进程列表中。
+            command_host = str(config.get("bind_host") or project_config.get_host())
+            command_port = int(config["bind_port"]) if config.get("bind_port") is not None else project_config.get_port("command")
             command = [runtime_python(), "-m", "scdfe_c.command_server",
                        "--db", str(self.store.db_path),
                        "--schema-dir", str(self.store.catalog.directory),
                        "--log-dir", str(log_directory(self.store, control)),
-                       "--host", str(config.get("bind_host") or "127.0.0.1"),
-                       "--port", str(int(config.get("bind_port") or 8890))]
+                       "--host", command_host,
+                       "--port", str(command_port)]
         else:
             command = [runtime_python(), "-m", "scdfe_c", "--db", str(self.store.db_path),
                        "--schema-dir", str(self.store.catalog.directory), "--launch-token", token]

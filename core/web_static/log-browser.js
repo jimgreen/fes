@@ -600,9 +600,51 @@
       decodeBar.hidden = true;
       browser.querySelectorAll(".lb-line.is-decoded").forEach(el => el.classList.remove("is-decoded"));
     };
+    /** 兼容非 HTTPS 局域网 HTTP 与 <dialog open> 顶层的剪贴板复制。 */
+    const safeCopyText = async text => {
+      const str = String(text ?? "");
+      if (!str) return false;
+      if (typeof window.scadaTableReconcile?.copyText === "function") {
+        return window.scadaTableReconcile.copyText(str);
+      }
+      try {
+        if (window.isSecureContext !== false && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(str);
+          return true;
+        }
+      } catch (_) { /* 回退 execCommand */ }
+      const openDialogs = document.querySelectorAll("dialog[open]");
+      const mount = openDialogs.length
+        ? openDialogs[openDialogs.length - 1]
+        : (document.body || document.documentElement);
+      if (!mount) return false;
+      const prevActive = document.activeElement;
+      const ta = document.createElement("textarea");
+      ta.value = str;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      ta.style.opacity = "0";
+      ta.style.pointerEvents = "none";
+      mount.appendChild(ta);
+      try {
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, str.length);
+        return Boolean(document.execCommand("copy"));
+      } catch (_) {
+        return false;
+      } finally {
+        ta.remove();
+        if (prevActive && typeof prevActive.focus === "function" && prevActive.isConnected !== false) {
+          try { prevActive.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+        }
+      }
+    };
     decodeBar.querySelector(".lb-decode-copy").onclick = () => {
       const text = decodeBar.querySelector(".lb-decode-body")?.textContent || "";
-      if (text && navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+      if (text) void safeCopyText(text);
     };
     reader.insertBefore(decodeBar, foot);
     return decodeBar;

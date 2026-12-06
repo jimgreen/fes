@@ -1509,18 +1509,25 @@ def read_dashboard_all(handler, store, component: str) -> dict:
 
 def workbench_links_payload(handler, component: str) -> dict:
     """返回 C/S/T 三端服务快捷跳转配置及当前安全权限态。"""
-    host = "127.0.0.1"
+    import config as project_config
+
+    default_host = project_config.get_host()
+    host = default_host
     raw_host = handler.headers.get("Host") if handler.headers else ""
     if raw_host:
-        host = raw_host.split(":", 1)[0] or "127.0.0.1"
-    default_ports = {"c": "8977", "s": "8978", "t": "8979"}
+        host = raw_host.split(":", 1)[0] or default_host
+    default_ports = {
+        "c": str(project_config.get_port("scdfe_c")),
+        "s": str(project_config.get_port("scdfe_s")),
+        "t": str(project_config.get_port("scdfe_t")),
+    }
     links = {}
     for key, label in (("c", "采集 C"), ("s", "仿真 S"), ("t", "转发 T")):
         env_url = os.environ.get(f"SCADA_WEB_{key.upper()}_URL", "").strip()
         if env_url:
             url = env_url.rstrip("/")
         else:
-            port = os.environ.get(f"SCADA_WEB_{key.upper()}_PORT", default_ports[key]).strip() or default_ports[key]
+            port = os.environ.get(f"SCADA_WEB_{key.upper()}_PORT", "").strip() or default_ports[key]
             url = f"http://{host}:{port}"
         links[key] = {"key": key, "label": label, "url": url, "active": key == component}
     return {

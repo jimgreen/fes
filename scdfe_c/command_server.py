@@ -29,7 +29,9 @@ import threading
 import time
 from typing import Any
 
+import config as project_config
 from core.network_limits import LISTEN_BACKLOG
+from core.workspace_paths import default_database_path
 from core.process_registry import PROCESS_TABLE, ProcessLease
 from core.scdfe_control import InstanceLock, ensure_control_row, log_directory
 from core.log_paths import packet_log_directory
@@ -298,14 +300,20 @@ class CommandClient:
 class CommandServer:
     """Authenticated TCP command endpoint backed by ``WriterClient``."""
 
-    def __init__(self, db_path: str | Path = DEFAULT_DB, *, host: str = "127.0.0.1",
-                 port: int = 0, token: str | None = None, log_dir: str | Path | None = None,
+    def __init__(self, db_path: str | Path | None = None, *, host: str | None = None,
+                 port: int | None = 0, token: str | None = None, log_dir: str | Path | None = None,
                  request_timeout: float = REQUEST_TIMEOUT, retention_hours: int = 720,
                  writer: WriterClient | None = None,
                  logger: ScdfeLogger | None = None):
-        self.db_path = Path(db_path).resolve()
-        self.host = str(host)
-        self.port = int(port)
+        resolved_db = default_database_path("c") if db_path is None else db_path
+        self.db_path = Path(resolved_db).resolve()
+        self.host = project_config.get_host(host)
+        if port is None:
+            self.port = project_config.get_port("command")
+        elif isinstance(port, bool):
+            raise ValueError("port 必须在 0 到 65535 之间")
+        else:
+            self.port = int(port)
         if not 0 <= self.port <= 65535:
             raise ValueError("port 必须在 0 到 65535 之间")
         self.token = token or secrets.token_urlsafe(32)
@@ -499,7 +507,7 @@ def _ensure_command_row(store: ScadaStore) -> dict[str, Any] | None:
         return row
     try:
         return store.create_row(COMMAND_TABLE, {
-            "id": 1, "bind_host": "127.0.0.1", "bind_port": 8890,
+            "id": 1, "bind_host": project_config.get_host(), "bind_port": project_config.get_port("command"),
             "auth_token": "", "process_enable": 0, "process_status": PROCESS_STOPPED,
             "process_pid": 0, "process_start_time": 0, "process_stop_time": 0,
             "process_heartbeat_time": 0, "process_exit_code": 0, "process_error": "",
@@ -531,7 +539,7 @@ def _update_command_row(store: ScadaStore, **values: Any) -> None:
             pass
 
 
-def run_process(db_path: str | Path = DEFAULT_DB, schema_dir: str | Path = SCHEMA_DIR, *,
+def run_process(db_path: str | Path | None = None, schema_dir: str | Path = SCHEMA_DIR, *,
                 host: str | None = None, port: int | None = None, token: str | None = None,
                 log_dir: str | Path | None = None, stop_event: threading.Event | None = None) -> int:
     """Run the managed command server process until disabled or signalled.
@@ -540,11 +548,11 @@ def run_process(db_path: str | Path = DEFAULT_DB, schema_dir: str | Path = SCHEM
     configuration.  Explicit CLI arguments override its bind address, port,
     token and log directory, which keeps standalone diagnostics convenient.
     """
-    db = Path(db_path).resolve()
+    db = Path(default_database_path("c") if db_path is None else db_path).resolve()
     store = ScadaStore(db, schema_dir)
     config = _ensure_command_row(store) or {}
-    configured_host = str(config.get("bind_host") or "127.0.0.1")
-    configured_port = int(config["bind_port"]) if config.get("bind_port") is not None else 8890
+    configured_host = str(config.get("bind_host") or project_config.get_host())
+    configured_port = int(config["bind_port"]) if config.get("bind_port") is not None else project_config.get_port("command")
     configured_token = config.get("auth_token") or None
     # Keep the command process in the same configured log tree as the main
     # supervisor and writer.  ``fes_scdfe_command_define`` intentionally only
@@ -663,8 +671,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, default=None)
     add_workspace_arguments(parser)
     parser.add_argument("--schema-dir", type=Path, default=SCHEMA_DIR)
-    parser.add_argument("--host", default=None)
-    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--host", default=None, help=f"监听地址（优先命令行 > 数据库配置 > config.HOST: {project_config.get_host()}）")
+    parser.add_argument("--port", type=int, default=None, help=f"监听端口（优先命令行 > 数据库配置 > config.PORTS['command']: {project_config.get_port('command')}）")
     parser.add_argument("--token", default=None)
     parser.add_argument("--log-dir", type=Path, default=None)
     args = parser.parse_args(argv)

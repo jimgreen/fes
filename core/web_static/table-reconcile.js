@@ -215,28 +215,43 @@
     return { label: text, level: "muted", raw: text };
   }
 
-  /** 通用剪贴板复制。 */
+  /** 通用剪贴板复制（兼容非 HTTPS 局域网 HTTP 与打开的 <dialog open> Top Layer）。 */
   async function copyText(text) {
     const str = String(text ?? "");
     if (!str) return false;
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
+      if (window.isSecureContext !== false && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
         await navigator.clipboard.writeText(str);
         return true;
       }
-    } catch (_) { /* fallback */ }
+    } catch (_) { /* 非安全上下文或权限受限时回退 execCommand */ }
+    const openDialogs = document.querySelectorAll("dialog[open]");
+    const mount = openDialogs.length
+      ? openDialogs[openDialogs.length - 1]
+      : (document.body || document.documentElement);
+    if (!mount) return false;
+    const prevActive = document.activeElement;
+    const ta = document.createElement("textarea");
+    ta.value = str;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    ta.style.opacity = "0";
+    ta.style.pointerEvents = "none";
+    mount.appendChild(ta);
     try {
-      const ta = document.createElement("textarea");
-      ta.value = str;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
+      ta.focus({ preventScroll: true });
       ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return Boolean(ok);
+      ta.setSelectionRange(0, str.length);
+      return Boolean(document.execCommand("copy"));
     } catch (_) {
       return false;
+    } finally {
+      ta.remove();
+      if (prevActive && typeof prevActive.focus === "function" && prevActive.isConnected !== false) {
+        try { prevActive.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+      }
     }
   }
 
