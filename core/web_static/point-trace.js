@@ -415,9 +415,21 @@
       });
       if (state.rtuId) qs.set('rtu_id', state.rtuId);
       if (state.q) qs.set('q', state.q);
+      const exportUrl = `/api/point-trace/export?${qs.toString()}`;
+      const filename = `point-trace-${state.kind}.csv`;
+      if (typeof window.scadaExportFile === 'function') {
+        window.scadaExportFile({
+          title: '导出测点追踪 CSV',
+          filename,
+          url: exportUrl,
+          mime: 'text/csv;charset=utf-8',
+          types: [{description: 'CSV 文件', accept: {'text/csv': ['.csv']}}],
+        });
+        return;
+      }
       const a = document.createElement('a');
-      a.href = `/api/point-trace/export?${qs.toString()}`;
-      a.download = `point-trace-${state.kind}.csv`;
+      a.href = exportUrl;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();

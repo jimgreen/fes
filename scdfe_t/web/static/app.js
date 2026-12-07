@@ -484,9 +484,22 @@ $("#point-search")?.addEventListener("input",()=>{
 $("#point-live-refresh")?.addEventListener("change",()=>loadPoints().catch(e=>toast(e.message)));
 function triggerCsvExport(){
   if(!state.selected)return toast("请先选择转发通道");
+  const url=`/api/trans/channels/${encodeURIComponent(state.selected)}/points/export-csv`;
+  const filename=`trans-ch${state.selected}-points.csv`;
+  if(typeof window.scadaExportFile==="function"){
+    window.scadaExportFile({
+      title:"导出转发点 CSV",
+      filename,
+      url,
+      mime:"text/csv;charset=utf-8",
+      types:[{description:"CSV 文件",accept:{"text/csv":[".csv"]}}],
+      onSaved:res=>{if(res.mode==="server")toast(`已保存到服务器：${res.relativePath}`)},
+    });
+    return;
+  }
   const a=document.createElement("a");
-  a.href=`/api/trans/channels/${encodeURIComponent(state.selected)}/points/export-csv`;
-  a.download=`trans-ch${state.selected}-points.csv`;
+  a.href=url;
+  a.download=filename;
   document.body.appendChild(a);a.click();a.remove();
 }
 $("#csv-export")?.addEventListener("click",triggerCsvExport);

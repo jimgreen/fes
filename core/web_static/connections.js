@@ -165,8 +165,13 @@
   $('older').onclick=()=>{if(!busy){historyMode=true;load(true);}};
   $('export').onclick=()=>{
     const text=items.map(x=>`${stamp(x.time)} [${x.kind}] ${x.direction} ${x.summary}${x.hex?'\nHEX '+x.hex:''}`).join('\n');
+    const filename=`connection-${ident}.log`;
+    if (typeof window.scadaExportFile === 'function') {
+      window.scadaExportFile({title:'导出连接日志',filename,content:text,mime:'text/plain;charset=utf-8',types:[{description:'日志文件',accept:{'text/plain':['.log','.txt']}}]});
+      return;
+    }
     const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})), a=document.createElement('a');
-    a.href=url;a.download=`connection-${ident}.log`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   };
   let detailClosed = false;
   setInterval(()=>{if($('auto').checked&&!document.hidden&&!historyMode&&!(ident&&detailClosed)) load();},5000);

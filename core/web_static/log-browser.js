@@ -499,11 +499,22 @@
   });
   $("export").addEventListener("click", () => {
     if (!rows.length) return;
-    const text = rows.map((row) => ($("scope").value === "all" ? "[" + row.filename + "] " : "") + row.text).join("\r\n") + "\r\n";
-    const url = URL.createObjectURL(new Blob(["\ufeff", text], {type: "text/plain;charset=utf-8"}));
+    const text = "\ufeff" + rows.map((row) => ($("scope").value === "all" ? "[" + row.filename + "] " : "") + row.text).join("\r\n") + "\r\n";
+    const filename = "scdfe_" + module + "-" + activeRecord + "-batch-" + (batch + 1) + ".log";
+    if (typeof window.scadaExportFile === "function") {
+      window.scadaExportFile({
+        title: "导出日志报文",
+        filename,
+        content: text,
+        mime: "text/plain;charset=utf-8",
+        types: [{description: "日志文件", accept: {"text/plain": [".log", ".txt"]}}],
+      });
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([text], {type: "text/plain;charset=utf-8"}));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "scdfe_" + module + "-" + activeRecord + "-batch-" + (batch + 1) + ".log";
+    link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });

@@ -3263,12 +3263,23 @@ $("#log-follow").onchange = () => {
   if ($("#log-follow").checked) loadScdfeLogs();
 };
 $("#log-download").onclick = () => {
+  const filename = ($("#log-scope").value === "all" ? "scdfe_c-logs" : logs.selected) + ".filtered.txt";
+  if (typeof window.scadaExportFile === "function") {
+    window.scadaExportFile({
+      title: "导出运行日志",
+      filename,
+      content: logs.content,
+      mime: "text/plain;charset=utf-8",
+      types: [{description: "文本文件", accept: {"text/plain": [".txt", ".log"]}}],
+    });
+    return;
+  }
   const url = URL.createObjectURL(
     new Blob([logs.content], { type: "text/plain;charset=utf-8" }),
   );
   const link = document.createElement("a");
   link.href = url;
-  link.download = ($("#log-scope").value === "all" ? "scdfe_c-logs" : logs.selected) + ".filtered.txt";
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
@@ -3778,11 +3789,23 @@ $("#export-csv")?.addEventListener("click", () => {
     cols.map((c) => csvCell(c.eng_name)).join(","),
     ...state.items.map((row) => cols.map((c) => csvCell(row[c.eng_name])).join(",")),
   ];
-  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const csvText = "\ufeff" + lines.join("\r\n");
+  const filename = `scdfe_c-${state.resource}.csv`;
+  if (typeof window.scadaExportFile === "function") {
+    window.scadaExportFile({
+      title: "导出四遥点 CSV",
+      filename,
+      content: csvText,
+      mime: "text/csv;charset=utf-8",
+      types: [{description: "CSV 文件", accept: {"text/csv": [".csv"]}}],
+    });
+    return;
+  }
+  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `scdfe_c-${state.resource}.csv`;
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });

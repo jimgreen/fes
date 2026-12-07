@@ -415,48 +415,27 @@
     const payload = await api(`/api/channels/${encodeURIComponent(rtuId)}/export-efile`);
     const suggested = normalizeEfileName(payload.filename, `scdfe_s_rtu${rtuId}.e`);
     const summaryText = `RTU ${payload.summary?.rtu_id} · 通道 ${payload.summary?.channel_id} · ${payload.summary?.channel_type} · 四遥 ${payload.summary?.total_points ?? 0} 点`;
-    if (typeof window.showSaveFilePicker === "function") {
-      try {
-        const handle = await window.showSaveFilePicker({
-          suggestedName: suggested,
-          types: [{description: "SCADA E 文件", accept: {"text/plain": [".e", ".E"]}}],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(new Blob([payload.content], {type: "text/plain;charset=utf-8"}));
-        await writable.close();
-        notice("#channel-message", `已导出 E 文件：${handle.name}（${summaryText}）`);
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") {
-          notice("#channel-message", "已取消导出");
-          return;
-        }
-        // 非安全上下文或系统选择器受限时平滑降级到自定义文件名保存弹窗。
+    if (typeof window.scadaExportFile === "function") {
+      const res = await window.scadaExportFile({
+        title: "导出 E 文件",
+        filename: suggested,
+        content: payload.content,
+        mime: "text/plain;charset=utf-8",
+        summary: summaryText,
+        types: [{description: "SCADA E 文件", accept: {"text/plain": [".e", ".E"]}}],
+      });
+      if (res?.mode === "cancelled") {
+        notice("#channel-message", "已取消导出");
+      } else if (res?.mode === "server") {
+        notice("#channel-message", `已保存 E 文件到服务器：${res.relativePath}（${summaryText}）`);
+      } else if (res?.mode === "local") {
+        notice("#channel-message", `已导出 E 文件：${res.filename}（${summaryText}）`);
       }
-    }
-    if ($("#efile-export-dialog")) {
-      pendingExportPayload = {...payload, suggested, summaryText};
-      $("#efile-export-name").value = suggested;
-      if ($("#efile-export-summary")) $("#efile-export-summary").textContent = summaryText;
-      showEditor("#efile-export-dialog");
-      $("#efile-export-name").focus();
-      $("#efile-export-name").select();
       return;
     }
     triggerEfileDownload(suggested, payload.content);
     notice("#channel-message", `已导出 E 文件：${suggested}（${summaryText}）`);
   }
-  if ($("#efile-export-form")) $("#efile-export-form").onsubmit = event => {
-    event.preventDefault();
-    if (!pendingExportPayload) return closeEditor("#efile-export-dialog");
-    const filename = normalizeEfileName($("#efile-export-name").value, pendingExportPayload.suggested);
-    triggerEfileDownload(filename, pendingExportPayload.content);
-    notice("#channel-message", `已导出 E 文件：${filename}（${pendingExportPayload.summaryText}）`);
-    pendingExportPayload = null;
-    closeEditor("#efile-export-dialog");
-  };
-  if ($("#close-efile-export")) $("#close-efile-export").onclick = () => { pendingExportPayload = null; closeEditor("#efile-export-dialog"); };
-  if ($("#cancel-efile-export")) $("#cancel-efile-export").onclick = () => { pendingExportPayload = null; closeEditor("#efile-export-dialog"); };
   document.addEventListener("click", async event => {
     const tab = event.target.closest("button[data-point-tab]"), edit = event.target.closest("button[data-edit]"), del = event.target.closest("button[data-delete]"),
       exportBtn = event.target.closest("button[data-export-efile]"),

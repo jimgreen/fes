@@ -22,36 +22,55 @@
 .point-trend > summary {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 3px 8px;
+  min-height: 32px;
+  overflow-x: auto;
+  scrollbar-width: thin;
   cursor: pointer;
   color: #25525f;
   background: #f4f8fa;
   border-radius: inherit;
-  line-height: 1.4;
+  line-height: 1.2;
 }
+
+.point-trend > summary::-webkit-details-marker { display: none; }
+.point-trend > summary::marker { content: ''; }
 
 .point-trend[open] > summary {
   border-bottom: 1px solid #dce6ee;
   border-radius: 6px 6px 0 0;
 }
 
-.point-trend > summary strong { margin-inline: 2px 4px; }
+.point-trend-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.point-trend > summary strong { margin-inline: 2px 2px; font-size: 13px; }
 .point-trend-count, .point-trend-meta, .point-trend-status, .point-trend-range { color: #566c7e; font-size: 12px; }
-.point-trend-meta { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.point-trend-meta { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
 
 .point-trend-body {
   display: grid;
   box-sizing: border-box;
-  gap: 6px;
-  padding: 7px 10px;
+  gap: 4px;
+  padding: 4px 6px;
 }
 
 .point-trend-toolbar, .point-trend fieldset {
-  display: flex;
-  gap: 5px 12px;
+  display: inline-flex;
+  gap: 4px 6px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.point-trend > summary .point-trend-toolbar {
+  cursor: default;
 }
 
 .point-trend label {
@@ -67,14 +86,15 @@
 .point-trend select,
 .point-trend button {
   width: auto;
-  min-height: 28px;
+  min-height: 25px;
   margin: 0;
-  padding: 2px 5px;
+  padding: 2px 6px;
   border: 1px solid #cfdce6;
   border-radius: 4px;
   color: inherit;
   background: #fff;
   font: inherit;
+  font-size: 12px;
 }
 
 .point-trend input[type=number] { width: 6.3em; font-variant-numeric: tabular-nums; }
@@ -116,20 +136,23 @@
 }
 .point-trend-tooltip {
   position: absolute;
-  inset: 6px 6px auto auto;
+  left: 0;
+  top: 0;
+  right: auto;
   max-width: min(52%, 360px);
   max-height: calc(100% - 12px);
   overflow: hidden;
-  padding: 5px 7px;
-  border-radius: 4px;
+  padding: 5px 8px;
+  border-radius: 5px;
   background: #203648f2;
   color: #fff;
   white-space: pre-wrap;
   font-size: 11px;
-  box-shadow: 0 2px 8px #142a3c28;
+  line-height: 1.45;
+  box-shadow: 0 3px 10px #142a3c38;
   pointer-events: none;
+  z-index: 4;
 }
-.point-trend-tooltip-left { inset-inline: 6px auto; }
 .point-trend-error { color: #963d36; font-size: 12px; }
 
 /* 右键唤出的纵轴/曲线设置模态弹窗 */
