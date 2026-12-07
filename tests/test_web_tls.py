@@ -89,6 +89,37 @@ class WebTlsTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, {ENV_SSL_DISABLE: "1"}):
                     self.assertIsNone(resolve_cli_tls(args_empty, project_root=proj))
 
+    def test_https_same_origin_allowed_and_cross_origin_rejected(self):
+        import io
+        from email.message import Message
+        from types import SimpleNamespace
+        from core.web_request import RequestBodyMixin
+        from scdfe_c.web.service import ApiError
+
+        class DummyHandler(RequestBodyMixin):
+            def __init__(self, *, tls_enabled, host, origin):
+                self.command = "POST"
+                self.path = "/api/monitor/communications/iec104-rtu-1/start"
+                self.server = SimpleNamespace(server_address=("0.0.0.0", 8878), tls_enabled=tls_enabled)
+                self.headers = Message()
+                self.headers["Host"] = host
+                if origin is not None:
+                    self.headers["Origin"] = origin
+                self.headers["Content-Length"] = "2"
+                self.rfile = io.BytesIO(b"{}")
+
+        # HTTPS 服务允许同源 https:// Origin
+        ok_https = DummyHandler(tls_enabled=True, host="198.120.0.200:8878", origin="https://198.120.0.200:8878")
+        ok_https._prepare_request()
+        self.assertEqual(ok_https._request_bytes, b"{}")
+
+        # HTTPS 服务拒绝 http:// 或跨站 Origin
+        for bad_origin in ("http://198.120.0.200:8878", "https://evil.example:8878"):
+            bad = DummyHandler(tls_enabled=True, host="198.120.0.200:8878", origin=bad_origin)
+            with self.assertRaises(ApiError) as ctx:
+                bad._prepare_request()
+            self.assertEqual(ctx.exception.status, 403)
+
     def test_wrap_http_server_tls_disabled_when_unset(self):
         class DummyServer:
             socket = object()
