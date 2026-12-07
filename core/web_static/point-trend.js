@@ -214,27 +214,38 @@
     return String(value).padStart(2, '0');
   }
 
+  function normalizeEpochMs(ms) {
+    const num = Number(ms);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    if (num >= 1e17) return Math.floor(num / 1e6);
+    if (num >= 1e14) return Math.floor(num / 1e3);
+    return Math.trunc(num);
+  }
+
   function formatFullMsTime(ms) {
-    if (ms === null || ms === undefined || ms === '' || !Number.isFinite(Number(ms)) || Number(ms) <= 0) return '—';
-    const d = new Date(Number(ms));
+    if (ms === null || ms === undefined || ms === '') return '—';
+    const norm = normalizeEpochMs(ms);
+    if (norm === null) return '—';
+    const d = new Date(norm);
     if (Number.isNaN(d.valueOf())) return String(ms);
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
       `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
   }
 
   function formatClockMsTime(ms) {
-    if (ms === null || ms === undefined || ms === '' || !Number.isFinite(Number(ms)) || Number(ms) <= 0) return '—';
-    const d = new Date(Number(ms));
+    if (ms === null || ms === undefined || ms === '') return '—';
+    const norm = normalizeEpochMs(ms);
+    if (norm === null) return '—';
+    const d = new Date(norm);
     if (Number.isNaN(d.valueOf())) return String(ms);
     return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
   }
 
-  // 解析曲线绘点时间戳（毫秒）：优先采用测点 refresh_time（source_time_ms），无效时回退后台采样时刻 time_ms。
+  // 解析曲线绘点时间戳（毫秒）：优先采用测点 refresh_time（source_time_ms，自动兼容微秒/纳秒），无效时回退后台采样时刻 time_ms。
   function resolvePlotTimeMs(pt) {
-    const src = Number(pt?.source_time_ms);
-    if (Number.isFinite(src) && src > 0) return src;
-    const poll = Number(pt?.time_ms);
-    return Number.isFinite(poll) && poll > 0 ? poll : null;
+    const src = normalizeEpochMs(pt?.source_time_ms);
+    if (src !== null) return src;
+    return normalizeEpochMs(pt?.time_ms);
   }
 
   // 保持样本数组严格按 time 升序，支持同 refresh_time 原地更新与乱序安全插入。
@@ -2079,6 +2090,7 @@
   window.scadaPointTrend = {
     mount,
     _internals: {
+      normalizeEpochMs,
       formatFullMsTime,
       formatClockMsTime,
       resolvePlotTimeMs,

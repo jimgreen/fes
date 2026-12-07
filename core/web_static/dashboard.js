@@ -1078,7 +1078,8 @@
         ? ycs
             .map((pt, i) => {
               const valStr = fmtMeasureVal(pt.value) + (pt.unit ? ` ${pt.unit}` : "");
-              const rtHint = pt.refresh_time ? ` · 更新 ${new Date(pt.refresh_time).toTimeString().slice(0, 8)}` : "";
+              const rtMs = pt.refresh_time >= 1e17 ? Math.floor(pt.refresh_time / 1e6) : pt.refresh_time >= 1e14 ? Math.floor(pt.refresh_time / 1e3) : pt.refresh_time;
+              const rtHint = rtMs ? ` · 更新 ${new Date(rtMs).toTimeString().slice(0, 8)}` : "";
               return `<span class="dash-scope-chip" title="${esc(srcDb)} · fes_yc_define · RTU ${esc(pt.rtu_id)} #${esc(pt.pnt_no)} ${esc(pt.name)}${esc(rtHint)}"><i class="dash-legend-swatch is-s${i}"></i>R${esc(pt.rtu_id)}#${esc(pt.pnt_no)} ${esc(String(pt.name || "").slice(0, 10))} <b>${esc(valStr)}</b></span>`;
             })
             .join("")

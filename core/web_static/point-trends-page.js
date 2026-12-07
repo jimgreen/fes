@@ -8,9 +8,18 @@
   const error = document.querySelector('#trend-list-error');
   const types = {yc:'遥测', yx:'遥信', yt:'遥调', yk:'遥控'};
   const pad2 = n => String(n).padStart(2, '0');
+  function normalizeEpochMs(ms) {
+    const num = Number(ms);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    if (num >= 1e17) return Math.floor(num / 1e6);
+    if (num >= 1e14) return Math.floor(num / 1e3);
+    return Math.trunc(num);
+  }
   function formatTimeMs(ms) {
-    if (ms == null || !Number.isFinite(Number(ms)) || Number(ms) <= 0) return '—';
-    const d = new Date(Number(ms));
+    if (ms == null) return '—';
+    const norm = normalizeEpochMs(ms);
+    if (!norm) return '—';
+    const d = new Date(norm);
     if (Number.isNaN(d.valueOf())) return String(ms);
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
       `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;

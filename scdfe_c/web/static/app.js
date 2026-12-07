@@ -1913,9 +1913,18 @@ const clockTimeFields = new Set(["process_heartbeat_time"]);
 function padTimePart(value) {
   return String(value).padStart(2, "0");
 }
+function normalizeEpochMs(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (num >= 1e17) return Math.floor(num / 1e6);
+  if (num >= 1e14) return Math.floor(num / 1e3);
+  return Math.trunc(num);
+}
 function fmtTime(value) {
   if (value === null || value === undefined || value === "" || Number(value) <= 0) return "—";
-  const date = new Date(Number(value));
+  const ms = normalizeEpochMs(value);
+  if (!ms) return "—";
+  const date = new Date(ms);
   return Number.isNaN(date.valueOf())
     ? String(value)
     : date.getFullYear() +
@@ -1933,8 +1942,10 @@ function fmtTime(value) {
         String(date.getMilliseconds()).padStart(3, "0");
 }
 function fmtClockTime(value) {
-  if (!value) return "—";
-  const date = new Date(Number(value));
+  if (value === null || value === undefined || value === "" || Number(value) <= 0) return "—";
+  const ms = normalizeEpochMs(value);
+  if (!ms) return "—";
+  const date = new Date(ms);
   return Number.isNaN(date.valueOf())
     ? String(value)
     : padTimePart(date.getHours()) +

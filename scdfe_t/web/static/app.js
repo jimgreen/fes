@@ -25,7 +25,8 @@ async function api(path,opt={}){const r=await fetch(path,{...opt,headers:{"Conte
 const versionHeaders=v=>v==null?{}:{"If-Match":String(v)};
 const send=(path,method,body,version)=>api(path,{method,headers:versionHeaders(version),body:JSON.stringify(body)});
 function toast(m){const e=$("#toast");e.textContent=m;clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>e.textContent="",4500)}
-function fmt(v,timeOnly=false){if(v===null||v===undefined||v===""||Number(v)<=0)return "—";const d=new Date(Number(v));if(Number.isNaN(d.valueOf()))return String(v);const p=n=>String(n).padStart(2,"0"),t=`${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;return timeOnly?t:`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${t}.${String(d.getMilliseconds()).padStart(3,"0")}`}
+function normalizeEpochMs(v){const n=Number(v);if(!Number.isFinite(n)||n<=0)return 0;if(n>=1e17)return Math.floor(n/1e6);if(n>=1e14)return Math.floor(n/1e3);return Math.trunc(n)}
+function fmt(v,timeOnly=false){if(v===null||v===undefined||v===""||Number(v)<=0)return "—";const ms=normalizeEpochMs(v);if(!ms)return "—";const d=new Date(ms);if(Number.isNaN(d.valueOf()))return String(v);const p=n=>String(n).padStart(2,"0"),t=`${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;return timeOnly?t:`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${t}.${String(d.getMilliseconds()).padStart(3,"0")}`}
 function id(r){return String(r.channel_id)}
 function selected(){return state.channels.find(x=>id(x)===state.selected)}
 function badge(r){const s=Number(r.process_status||0);return `<span class="status-badge ${s===2?"running":s===5?"error":""}">${esc(statusName[s]||s)}</span>`}

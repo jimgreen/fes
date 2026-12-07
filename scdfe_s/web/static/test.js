@@ -44,9 +44,18 @@
     const columns = schema?.columns || Object.keys(parameter).map(eng_name => ({eng_name, chn_name:eng_name}));
     return columns.filter(column => !runtimeKeys.has(column.eng_name) && column.eng_name !== "id").map(column => [column.chn_name || column.eng_name, parameter[column.eng_name]]);
   }
+  function normalizeEpochMs(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    if (num >= 1e17) return Math.floor(num / 1e6);
+    if (num >= 1e14) return Math.floor(num / 1e3);
+    return Math.trunc(num);
+  }
   function formatPointTime(value) {
-    if (!value) return "—";
-    const date = new Date(Number(value));
+    if (value === null || value === undefined || value === "" || Number(value) <= 0) return "—";
+    const ms = normalizeEpochMs(value);
+    if (!ms) return "—";
+    const date = new Date(ms);
     if (Number.isNaN(date.valueOf())) return String(value);
     const pad = part => String(part).padStart(2, "0");
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +

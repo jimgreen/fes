@@ -341,6 +341,43 @@ class PointTrendTests(unittest.TestCase):
                 migrated = {s["time_ms"]: s["value"] for s in result["series_samples"][0]}
                 self.assertEqual(migrated.get(legacy_stamp), 8.25)
 
+    def test_epoch_normalization_handles_ms_us_and_ns(self):
+        from core.web_point_trend import normalize_epoch_ms
+
+        self.assertIsNone(normalize_epoch_ms(None))
+        self.assertIsNone(normalize_epoch_ms(0))
+        self.assertIsNone(normalize_epoch_ms(-100))
+        self.assertIsNone(normalize_epoch_ms(True))
+        # 13 位毫秒保持原样
+        self.assertEqual(normalize_epoch_ms(1_796_615_631_637), 1_796_615_631_637)
+        # 16 位微秒（原导致 58902 年显示）还原为 13 位毫秒
+        self.assertEqual(normalize_epoch_ms(1_796_615_631_637_258), 1_796_615_631_637)
+        # 19 位纳秒还原为 13 位毫秒
+        self.assertEqual(normalize_epoch_ms(1_796_615_631_637_258_000), 1_796_615_631_637)
+
+        # 端到端验证 /api/point-trend 与 /api/point-trend/history 自动归一化 16 位微秒 refresh_time
+        with running_server(make_s) as (server, _):
+            define_rtu(server.store, 1)
+            us_stamp = 1_796_615_631_637_258
+            expected_ms = 1_796_615_631_637
+            server.store.create_row("fes_yc_define", {
+                "rtu_id": 1, "pnt_no": 10001, "name": "Ua",
+                "value": 227.9, "status": 0, "refresh_time": us_stamp,
+            })
+            status, payload = request(server, {"points": [{"kind": "yc", "rtu_id": 1, "pnt_no": 10001}]})
+            self.assertEqual(status, 200, payload)
+            self.assertEqual(payload["values"][0]["time_ms"], expected_ms)
+
+            status, _ = request(server, {
+                "series": [{"point": {"kind": "yc", "rtu_id": 1, "pnt_no": 10001}, "name": "Ua"}],
+                "view": {},
+            }, method="PUT", path=HISTORY)
+            self.assertEqual(status, 200)
+            self.wait_for_background_samples(server, 1, point_key="yc:1:10001")
+            status, hist = request(server, method="GET", path=HISTORY)
+            self.assertEqual(status, 200, hist)
+            self.assertEqual(hist["series_samples"][0][0]["source_time_ms"], expected_ms)
+
     def test_frontend_trend_refresh_time_axis_clock_sync_and_css_contrast(self):
         repo_root = Path(__file__).resolve().parents[1]
         trend_js = (repo_root / "core" / "web_static" / "point-trend.js").read_text(encoding="utf-8")

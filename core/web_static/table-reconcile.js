@@ -125,22 +125,23 @@
     cache.rows = rows.slice();
   }
 
-  /** 将时间戳/日期字符串解析为毫秒时间戳；assumeMs=true 时任意正整数直接按毫秒处理。 */
+  /** 将时间戳/日期字符串解析为 13 位毫秒时间戳（自动兼容微秒/纳秒；assumeMs=true 时不把小数乘 1000）。 */
   function parseTimestampMs(raw, assumeMs = false) {
     if (raw === null || raw === undefined || raw === "" || raw === 0 || raw === "0") return 0;
-    if (typeof raw === "number" && Number.isFinite(raw)) {
-      if (raw <= 0) return 0;
-      return (!assumeMs && raw < 1e11) ? raw * 1000 : raw;
-    }
+    const scaleNumeric = (num, textLen = 0) => {
+      if (!Number.isFinite(num) || num <= 0) return 0;
+      if (num >= 1e17) return Math.floor(num / 1e6);
+      if (num >= 1e14) return Math.floor(num / 1e3);
+      if (!assumeMs) {
+        if (textLen > 0) return (textLen >= 10 && textLen <= 13 && textLen <= 10) ? num * 1000 : num;
+        if (num < 1e11) return num * 1000;
+      }
+      return Math.trunc(num);
+    };
+    if (typeof raw === "number") return scaleNumeric(raw);
     const text = String(raw).trim();
     if (!text) return 0;
-    if (/^\d+$/.test(text)) {
-      const num = Number(text);
-      if (!Number.isFinite(num) || num <= 0) return 0;
-      if (assumeMs) return num;
-      if (text.length >= 10 && text.length <= 13) return text.length <= 10 ? num * 1000 : num;
-      return num;
-    }
+    if (/^\d+$/.test(text)) return scaleNumeric(Number(text), text.length);
     const parsed = Date.parse(text.replace(" ", "T"));
     return Number.isNaN(parsed) ? 0 : parsed;
   }

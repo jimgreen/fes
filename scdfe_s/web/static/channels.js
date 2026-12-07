@@ -42,9 +42,18 @@
   }
   const keyValue = raw => Number.isSafeInteger(Number(raw)) ? Number(raw) : raw;
   const padTimePart = value => String(value).padStart(2, "0");
+  function normalizeEpochMs(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    if (num >= 1e17) return Math.floor(num / 1e6);
+    if (num >= 1e14) return Math.floor(num / 1e3);
+    return Math.trunc(num);
+  }
   function formatPointTime(value) {
-    if (!value) return "—";
-    const date = new Date(Number(value));
+    if (value === null || value === undefined || value === "" || Number(value) <= 0) return "—";
+    const ms = normalizeEpochMs(value);
+    if (!ms) return "—";
+    const date = new Date(ms);
     if (Number.isNaN(date.valueOf())) return String(value);
     return `${date.getFullYear()}-${padTimePart(date.getMonth() + 1)}-${padTimePart(date.getDate())} ` +
       `${padTimePart(date.getHours())}:${padTimePart(date.getMinutes())}:${padTimePart(date.getSeconds())}.` +

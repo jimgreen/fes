@@ -64,9 +64,12 @@
 
   function fmtTime(t) {
     if (t === null || t === undefined || t === '' || t === 0 || t === '0') return '—';
-    const num = Number(t);
-    if (Number.isFinite(num) && num > 0) {
-      const d = new Date(num);
+    const rawNum = Number(t);
+    if (Number.isFinite(rawNum) && rawNum > 0) {
+      const ms = rawNum >= 1e17 ? Math.floor(rawNum / 1e6)
+        : rawNum >= 1e14 ? Math.floor(rawNum / 1e3)
+        : Math.trunc(rawNum);
+      const d = new Date(ms);
       if (!Number.isNaN(d.valueOf())) {
         const p = (n) => String(n).padStart(2, '0');
         return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
