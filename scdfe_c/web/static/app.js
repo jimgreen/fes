@@ -3774,6 +3774,52 @@ $("#thread-retry-errors")?.addEventListener("click", async () => {
   loadScdfe();
 });
 
+(() => {
+  const menu = $("#file-actions-menu");
+  const trigger = $("#file-actions-trigger");
+  const popover = $("#file-actions-popover");
+  if (!menu || !trigger || !popover) return;
+  const setOpen = (open, { dismissHover = false } = {}) => {
+    menu.classList.toggle("is-open", open);
+    menu.classList.toggle("is-dismissed", !open && dismissHover);
+    trigger.setAttribute("aria-expanded", String(open));
+  };
+  menu.addEventListener("mouseenter", () => {
+    menu.classList.remove("is-dismissed");
+    trigger.setAttribute("aria-expanded", "true");
+  });
+  menu.addEventListener("mouseleave", () => {
+    menu.classList.remove("is-dismissed");
+    if (!menu.classList.contains("is-open")) {
+      trigger.setAttribute("aria-expanded", "false");
+    }
+  });
+  trigger.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const nextOpen = !menu.classList.contains("is-open");
+    setOpen(nextOpen, { dismissHover: !nextOpen });
+  });
+  popover.addEventListener("click", () => {
+    setOpen(false, { dismissHover: true });
+    trigger.blur();
+  });
+  document.addEventListener("click", (ev) => {
+    if (!menu.contains(ev.target)) setOpen(false);
+  });
+  menu.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      setOpen(false, { dismissHover: true });
+      trigger.focus();
+    } else if (ev.key === "ArrowDown" && document.activeElement === trigger) {
+      ev.preventDefault();
+      setOpen(true);
+      const firstItem = popover.querySelector(".file-action-item:not([hidden]):not(:disabled)");
+      firstItem?.focus();
+    }
+  });
+})();
+
 $("#export-csv")?.addEventListener("click", () => {
   const ctx = context();
   if (pointKinds.includes(ctx.resource)) {

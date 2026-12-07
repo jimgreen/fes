@@ -312,6 +312,8 @@
     ["导出本批", "Export Batch", "Экспорт"],
     ["导出当前显示", "Export View", "Экспорт"],
     ["导出 CSV", "Export CSV", "Экспорт CSV"],
+    ["导入 CSV", "Import CSV", "Импорт CSV"],
+    ["文件导入与导出", "Import / Export Files", "Импорт и экспорт файлов"],
     ["导出 E 文件", "Export E-File", "Экспорт E-файла"],
     ["导入 E 文件", "Import E-File", "Импорт E-файла"],
     ["保存文件", "Save File", "Сохранить файл"],

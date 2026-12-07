@@ -1595,7 +1595,7 @@ small {
 /* ==================== 按钮、输入框与下拉控件 ==================== */
 
 /* 仅对标准交互按钮应用边框与填充，排除侧边栏导航、行内文本按钮、Tab、文件列表与自定义轻按钮 */
-button:not(.nav):not(.row-button):not(.sort-button):not(.icon-button):not(.point-trend-dialog-close):not(.lb-file):not(.log-file):not(.lb-record-tab):not(.log-record-tab):not(.page-tab):not(.layout-resizer):not([role="tab"]),
+button:not(.nav):not(.row-button):not(.sort-button):not(.icon-button):not(.file-action-item):not(.point-trend-dialog-close):not(.lb-file):not(.log-file):not(.lb-record-tab):not(.log-record-tab):not(.page-tab):not(.layout-resizer):not([role="tab"]),
 .button,
 .database-select-button,
 .protocol-card nav a {
@@ -1609,7 +1609,7 @@ button:not(.nav):not(.row-button):not(.sort-button):not(.icon-button):not(.point
   transition: background var(--ease), border-color var(--ease), color var(--ease), box-shadow var(--ease), transform 100ms ease;
 }
 
-button:not(.nav):not(.row-button):not(.sort-button):not(.icon-button):not(.point-trend-dialog-close):not(.lb-file):not(.log-file):not(.lb-record-tab):not(.log-record-tab):not(.page-tab):not(.layout-resizer):not([role="tab"]):hover:not(:disabled),
+button:not(.nav):not(.row-button):not(.sort-button):not(.icon-button):not(.file-action-item):not(.point-trend-dialog-close):not(.lb-file):not(.log-file):not(.lb-record-tab):not(.log-record-tab):not(.page-tab):not(.layout-resizer):not([role="tab"]):hover:not(:disabled),
 .button:hover:not(:disabled),
 .database-select-button:hover:not(:disabled),
 .protocol-card nav a:hover {
@@ -1621,6 +1621,59 @@ button:not(.nav):not(.row-button):not(.sort-button):not(.icon-button):not(.point
 button:not(.nav):not(.layout-resizer):active:not(:disabled),
 .button:active:not(:disabled) {
   transform: translateY(0.5px);
+}
+
+/* 文件导入/导出悬浮工具栏：全主题表面色与悬停态自洽 */
+.file-actions-popover {
+  background: var(--bg-surface) !important;
+  border: var(--border) !important;
+  box-shadow: var(--shadow-card) !important;
+  color: var(--text-primary) !important;
+}
+
+.file-actions-popover .file-action-item {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: var(--text-primary) !important;
+  border-radius: 6px !important;
+  padding: 6px 10px !important;
+}
+
+.file-actions-popover .file-action-item:hover:not(:disabled),
+.file-actions-popover .file-action-item:focus-visible {
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+}
+
+.file-actions-trigger {
+  height: 30px !important;
+  padding: 0 7px !important;
+}
+
+/* scdfe_c 单行合并工具栏紧凑尺寸，避免被通用按钮/分段内边距撑宽折行 */
+.data-controls .data-tabs,
+.data-controls .segments {
+  padding: 2px !important;
+}
+
+.data-controls .data-tabs button {
+  padding: 4px 9px !important;
+  min-width: 0 !important;
+  font-size: 12px !important;
+  line-height: 1.35 !important;
+}
+
+.data-controls .segments button {
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+  line-height: 1.35 !important;
+}
+
+.data-controls .actions > .button {
+  padding: 4px 10px !important;
+  height: 30px !important;
+  line-height: 1.2 !important;
 }
 
 /* 行内文本按钮 / 排序表头 / 关闭图标 / 单元格错误详情按钮：无边框无背景 */

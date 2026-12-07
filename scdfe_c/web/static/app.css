@@ -460,86 +460,186 @@ body.layout-resizing:has(.layout-resizer-y.is-dragging) { cursor: row-resize !im
 }
 .data-controls {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: nowrap;
   margin-bottom: 8px;
   flex-shrink: 0;
   min-width: 0;
 }
-.data-toolbar {
-  justify-content: flex-start;
-  flex-wrap: nowrap;
-  margin-bottom: 0;
-}
-.data-toolbar > .actions {
-  flex: 0 0 auto;
-  margin-left: auto;
-}
-.data-toolbar > .global-filters {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-}
-.data-subbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.data-subbar > .data-tabs {
-  margin: 0;
-  flex: 0 1 auto;
-}
-.data-subbar > .view-tools {
-  flex: 1 1 auto;
-  margin: 0;
-  min-width: 0;
-}
-/* 无子标签页（通道定义 / RTU 定义）：筛选、字段切换、表结构与操作按钮整合为单一整行 */
-.data-controls.no-subtabs {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px 10px;
-  flex-wrap: nowrap;
-}
-.data-controls.no-subtabs > .data-toolbar,
-.data-controls.no-subtabs > .data-subbar,
-.data-controls.no-subtabs > .data-subbar > .view-tools {
+.data-controls > .data-toolbar,
+.data-controls > .data-subbar,
+.data-controls > .data-subbar > .view-tools {
   display: contents;
 }
-.data-controls.no-subtabs .global-filters {
+.data-controls .data-tabs {
   order: 1;
-  flex: 0 1 auto;
-  flex-wrap: nowrap;
-  min-width: 0;
-}
-.data-controls.no-subtabs .global-filters input[type="search"] {
-  width: 190px;
-}
-.data-controls.no-subtabs .global-filters .rtu-picker select {
-  width: 190px;
-}
-.data-controls.no-subtabs .segments {
-  order: 2;
+  margin: 0;
+  padding: 2px;
   flex: 0 0 auto;
 }
-.data-controls.no-subtabs #show-schema {
+.data-controls .data-tabs button {
+  padding: 4px 10px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.data-controls .global-filters {
+  order: 2;
+  flex: 1 1 200px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.data-controls .global-filters .rtu-picker {
+  gap: 5px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.data-controls .global-filters .rtu-picker select {
+  width: 132px;
+  min-width: 100px;
+  padding: 4px 8px;
+}
+.data-controls .global-filters input[type="search"] {
+  width: 148px;
+  min-width: 100px;
+  flex: 0 1 168px;
+  padding: 4px 8px;
+}
+.data-controls .global-filters #clear-filters {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.data-controls .segments {
   order: 3;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.data-controls .segments button {
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+.data-controls .batch-ops-bar {
+  order: 4;
+  flex: 0 0 auto;
+}
+.data-controls #show-schema {
+  order: 5;
   margin-left: auto;
   flex: 0 0 auto;
+  white-space: nowrap;
 }
-.data-controls.no-subtabs .actions {
-  order: 4;
+.data-controls .actions {
+  order: 6;
   margin-left: 0;
   flex: 0 0 auto;
   flex-wrap: nowrap;
+  gap: 6px;
+  display: inline-flex;
+  align-items: center;
 }
-@media (max-width: 1180px) {
-  .data-controls.no-subtabs {
+.data-controls .actions > .button {
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+.data-controls.no-subtabs .global-filters input[type="search"] {
+  width: 180px;
+  flex: 0 1 200px;
+}
+.data-controls.no-subtabs .global-filters .rtu-picker select {
+  width: 170px;
+}
+/* 文件导入/导出悬浮工具栏图标按钮 */
+.file-actions-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.file-actions-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 34px;
+  height: 30px;
+  padding: 0 7px !important;
+  line-height: 1;
+}
+.file-actions-ico {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+.file-actions-caret {
+  width: 10px;
+  height: 10px;
+  opacity: 0.72;
+  transition: transform 150ms ease;
+}
+.file-actions-menu:not(.is-dismissed):hover .file-actions-caret,
+.file-actions-menu.is-open .file-actions-caret {
+  transform: rotate(180deg);
+}
+.file-actions-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 146px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #ffffff;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+/* 透明过渡桥接区，防止鼠标从图标移入悬浮工具栏瞬间收起 */
+.file-actions-popover::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+.file-actions-menu:not(.is-dismissed):hover .file-actions-popover,
+.file-actions-menu.is-open .file-actions-popover {
+  display: flex;
+}
+.file-action-item {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.file-action-item[hidden] {
+  display: none !important;
+}
+.file-action-item:hover:not(:disabled) {
+  background: #e7f4f4;
+  color: var(--teal);
+}
+@media (max-width: 1220px) {
+  .data-controls {
     flex-wrap: wrap;
   }
-  .data-controls.no-subtabs .global-filters {
+  .data-controls .global-filters {
     flex-wrap: wrap;
   }
 }
