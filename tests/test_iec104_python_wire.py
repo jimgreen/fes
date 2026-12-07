@@ -266,6 +266,55 @@ finally:
                     client.close()
                     server.stop()
 
+    def test_connecting_link_defers_tcp_nodelay_until_established(self):
+        from core.iec104_python.transport import Link
+        from core.iec104_python.types import ProtocolParameters
+
+        calls = []
+
+        class PendingWindowsSocket:
+            def __init__(self):
+                self.connected = False
+
+            def setblocking(self, flag):
+                calls.append(('setblocking', flag))
+
+            def setsockopt(self, level, optname, value):
+                calls.append(('setsockopt', level, optname, value, self.connected))
+                if optname == socket.TCP_NODELAY and not self.connected:
+                    raise OSError(22, 'WSAEINVAL')
+
+            def getpeername(self):
+                return ('198.120.0.200', 8404)
+
+        class DummyOwner:
+            protocol_parameters = ProtocolParameters()
+
+            def __init__(self):
+                self.connected_links = []
+
+            def _connected(self, link):
+                self.connected_links.append(link)
+
+        sock = PendingWindowsSocket()
+        owner = DummyOwner()
+        link = Link(None, sock, owner, connecting=True)
+        # 握手未完成时不得调用 TCP_NODELAY（否则 Windows Winsock 报 WinError 10022）
+        self.assertEqual([c for c in calls if c[0] == 'setsockopt'], [])
+        sock.connected = True
+        link.established()
+        self.assertEqual(len([c for c in calls if c[0] == 'setsockopt']), 1)
+        self.assertEqual(owner.connected_links, [link])
+
+    def test_connect_timeout_error_includes_underlying_last_error(self):
+        from client.iec104 import IEC104Error, IEC104Master
+
+        master = IEC104Master('127.0.0.1', port(), init='NONE')
+        master._started = True
+        master._connection.last_error = '模拟底层 socket 异常'
+        with self.assertRaisesRegex(IEC104Error, '模拟底层 socket 异常'):
+            master.connect(timeout=0.05)
+
 
 if __name__ == '__main__':
     unittest.main()

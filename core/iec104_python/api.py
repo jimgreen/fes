@@ -548,6 +548,10 @@ class Connection:
             family,kind,proto,_,address=addresses[self._address_index % len(addresses)]
             self._address_index+=1
             sock=socket.socket(family,kind,proto);sock.setblocking(False)
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             code=sock.connect_ex(address)
             pending={0,errno.EINPROGRESS,errno.EWOULDBLOCK,errno.EALREADY,10035}
             if code not in pending: raise OSError(code,'TCP 连接失败')

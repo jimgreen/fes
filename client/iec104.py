@@ -373,7 +373,9 @@ class IEC104Master(PacketTrace):
                 return self
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise IEC104Error(f'IEC104 连接超时 {self.host}:{self.port} ({state.name})')
+                detail = getattr(self._connection, 'last_error', None)
+                suffix = f': {detail}' if detail else ''
+                raise IEC104Error(f'IEC104 连接超时 {self.host}:{self.port} ({state.name}){suffix}')
             if state == c104.ConnectionState.OPEN_MUTED:
                 # Let c104 perform its normal automatic handshake. On a cold
                 # connection it can remain muted without sending STARTDT. In

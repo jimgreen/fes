@@ -45,10 +45,20 @@ class Link:
         self._selector_events = None
         self._testfr_event = threading.Event()
         sock.setblocking(False)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if not connecting:
+            self._enable_nodelay()
+
+    def _enable_nodelay(self):
+        # Windows Winsock 禁止对非阻塞 connect_ex 握手途中的 socket 设置 TCP_NODELAY（返回 WinError 10022），
+        # 因此仅在连接建立完成后再启用 TCP_NODELAY。
+        try:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
 
     def established(self):
         self.connecting = False
+        self._enable_nodelay()
         self.peer = self.sock.getpeername()
         self.owner._connected(self)
 
