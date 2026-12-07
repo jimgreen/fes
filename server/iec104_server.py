@@ -381,6 +381,19 @@ class IEC104Server(PacketTrace):
             raise TypeError('handler 必须可调用')
         self._user_connect_handler = handler
 
+    def set_disconnect_handler(self, handler: Callable[[object, str], None]):
+        """设置客户端连接关闭/异常回调，将底层断链原因透传给上层运行日志。"""
+        if not callable(handler):
+            raise TypeError('handler 必须可调用')
+        if hasattr(self._server, 'on_close'):
+            def _on_close(_server, peer, reason):
+                if reason and reason not in {'服务停止', '对端关闭 TCP 连接'}:
+                    with self._lock:
+                        self._errors.append(RuntimeError(f'连接异常断开 ({peer}): {reason}'))
+                        del self._errors[:-1000]
+                handler(peer, reason)
+            self._server.on_close(_on_close)
+
     def set_raw_handlers(self, *, on_receive=None, on_send=None):
         """设置原始 APDU 调试回调；回调参数为 bytes，不应在回调中阻塞。"""
         if on_receive is not None:
@@ -687,6 +700,17 @@ class IEC104Server(PacketTrace):
         return self.set_value(kind, point_no, value, cause=cause,
                               transmit=transmit, quality=quality)
 
+    @staticmethod
+    def normalize_quality_bits(quality) -> int:
+        """将业务库状态码规整为 IEC 104 单字节质量位（0..255），避免编码越界。"""
+        if quality is None:
+            return 0
+        raw = int(quality)
+        if 0 <= raw <= 255:
+            return raw
+        masked = raw & 0xF1
+        return masked if masked else 128
+
     def set_value(self, kind, point_no, value, *, cause='SPONTANEOUS', transmit=False,
                   quality=None):
         """设置任意四遥点的当前值。
@@ -706,7 +730,7 @@ class IEC104Server(PacketTrace):
         if quality is not None:
             if kind not in ('yc', 'yx'):
                 raise ValueError('只有 yc/yx 监视量支持质量标志')
-            quality = c104.Quality(quality)
+            quality = c104.Quality(self.normalize_quality_bits(quality))
         native_val = self._as_value(kind, self._point_types.get(key), value)
         if hasattr(point, 'set_sample'):
             point.set_sample(native_val, quality)
@@ -751,7 +775,7 @@ class IEC104Server(PacketTrace):
                     if kind not in ('yc', 'yx') or key not in self._points:
                         raise IEC104ServerError(f'无效的监视点 {kind}/{no}')
                     prepared.append((key, self._points[key], self._as_value(kind, self._point_types[key], value),
-                                     None if quality is None else c104.Quality(quality)))
+                                     None if quality is None else c104.Quality(self.normalize_quality_bits(quality))))
                 except Exception as exc:
                     if not isolate_errors:
                         raise

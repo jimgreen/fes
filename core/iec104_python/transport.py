@@ -17,7 +17,7 @@ _STRUCT_HH = struct.Struct('<HH')
 
 
 class Link:
-    def __init__(self, reactor, sock, owner, *, connecting=False):
+    def __init__(self, reactor, sock, owner, *, connecting=False, peer=None):
         self.reactor, self.sock, self.owner = reactor, sock, owner
         self.parameters = owner.protocol_parameters
         self.lock = threading.RLock()
@@ -39,7 +39,7 @@ class Link:
         self.last_activity = time.monotonic()
         self.connect_started = self.last_activity
         self.pending_u = {}
-        self.peer = None
+        self.peer = peer
         self.ident = id(self)
         self.selections = {}
         self._selector_events = None
@@ -59,7 +59,8 @@ class Link:
     def established(self):
         self.connecting = False
         self._enable_nodelay()
-        self.peer = self.sock.getpeername()
+        if self.peer is None:
+            self.peer = self.sock.getpeername()
         self.owner._connected(self)
 
     def enqueue(self, asdus):
@@ -284,7 +285,14 @@ class Reactor:
         events=selectors.EVENT_READ | (selectors.EVENT_WRITE if link.connecting else 0)
         self.selector.register(link.sock,events,link)
         link._selector_events=events
-        if not link.connecting: link.established()
+        if not link.connecting:
+            try:
+                link.established()
+            except Exception as exc:
+                link.close(str(exc))
+                if link in self.links:
+                    self.links.remove(link)
+                raise
 
     def start(self, listener=None):
         self.selector=selectors.DefaultSelector()
@@ -347,7 +355,9 @@ class Reactor:
                             self.selector.modify(link.sock,events,link)
                             link._selector_events=events
                     except (OSError,ValueError,TimeoutError) as exc:
-                        link.close(str(exc))
+                        detail = f'{type(exc).__name__}: {exc}'
+                        LOG.warning('IEC104 链路定时处理异常 peer=%s: %s', link.peer, detail, exc_info=True)
+                        link.close(detail)
                 timeout = self._next_timeout(time.monotonic())
                 for key,mask in self.selector.select(timeout):
                     if key.data=='wake':
@@ -372,7 +382,9 @@ class Reactor:
                         if mask&selectors.EVENT_READ: link.receive()
                         if mask&selectors.EVENT_WRITE and not link.closed: link.send()
                     except Exception as exc:
-                        link.close(str(exc))
+                        detail = f'{type(exc).__name__}: {exc}'
+                        LOG.warning('IEC104 链路收发异常 peer=%s: %s', link.peer, detail, exc_info=True)
+                        link.close(detail)
         except Exception:
             LOG.exception('IEC104 reactor failed')
         finally:

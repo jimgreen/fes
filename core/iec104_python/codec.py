@@ -4,7 +4,8 @@ import struct
 
 from .types import (Information, Quality, Double, Type, Cot, IncomingMessage,
                     SingleInfo, DoubleInfo, StepInfo, NormalizedInfo, ScaledInfo,
-                    ShortInfo, SingleCmd, DoubleCmd, NormalizedCmd, ScaledCmd, ShortCmd)
+                    ShortInfo, SingleCmd, DoubleCmd, NormalizedCmd, ScaledCmd, ShortCmd,
+                    normalize_quality)
 
 BASE = {2:1,4:3,6:5,10:9,12:11,14:13,21:9,
         30:1,31:3,32:5,34:9,35:11,36:13,58:45,59:46,61:48,62:49,63:50}
@@ -64,14 +65,14 @@ def decode_time(data, *, reference=None):
 def encode_information(typ, info, *, select=False):
     typ = int(typ); base = BASE.get(typ,typ)
     value = info.value
-    quality = int(info.quality or 0)
+    quality = int(normalize_quality(info.quality))
     if base in (1,3):
         data = bytes(((int(value) if base == 3 else int(bool(value))) | (quality & 240),))
     elif base == 5:
         data = bytes(((int(value)&127) | (128 if info.transient else 0),quality))
     elif base in (9,11):
         n = int(round(float(value)*32768)) if base == 9 else int(value)
-        n = min(n,32767) if base == 9 else n
+        n = max(-32768, min(32767, n))
         data = _STRUCT_h.pack(n) if typ == 21 else _STRUCT_hB.pack(n,quality)
     elif base == 13:
         data = _STRUCT_fB.pack(float(value),quality)
@@ -81,9 +82,11 @@ def encode_information(typ, info, *, select=False):
     elif base in (48,49,50):
         qualifier = int(info.qualifier) | (128 if select else 0)
         if base == 48:
-            data = _STRUCT_hB.pack(min(32767,round(float(value)*32768)),qualifier)
+            n = max(-32768, min(32767, int(round(float(value)*32768))))
+            data = _STRUCT_hB.pack(n,qualifier)
         elif base == 49:
-            data = _STRUCT_hB.pack(int(value),qualifier)
+            n = max(-32768, min(32767, int(value)))
+            data = _STRUCT_hB.pack(n,qualifier)
         else:
             data = _STRUCT_fB.pack(float(value),qualifier)
     else:

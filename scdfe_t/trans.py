@@ -45,6 +45,10 @@ _POINT_RUNTIME_FIELDS = (
     "value", "status", "refresh_time", "forward_time", "command_receive_time",
 )
 _POINT_RUNTIME_FIELD_SET = frozenset(_POINT_RUNTIME_FIELDS)
+_CHANNEL_RUNTIME_ONLY_FIELDS = frozenset({
+    "process_status", "process_pid", "process_start_time",
+    "process_stop_time", "process_heartbeat_time", "process_exit_code", "process_error",
+})
 
 
 def _get(row: Mapping[str, Any], key: str, default: Any = None) -> Any:
@@ -337,11 +341,13 @@ class TransRuntime:
                     force="process_status" in values and values["process_status"] != 2,
                     connection=con,
                 )
-                if values.keys() == {'process_heartbeat_time'}:
-                    # A periodic pulse is not an operator edit or a state transition.
-                    # Update just this channel in one statement; keep its edit version.
-                    updated = con.execute(f'UPDATE {CHANNEL_TABLE} SET process_heartbeat_time=? WHERE channel_id=?',
-                                          (values['process_heartbeat_time'], self.channel_id))
+                if values and set(values).issubset(_CHANNEL_RUNTIME_ONLY_FIELDS):
+                    # 纯运行态心跳/状态/错误写入不递增 _version，避免运维编辑或删除转发通道触发 409 冲突。
+                    assignments = ", ".join(f'"{name}"=?' for name in values)
+                    updated = con.execute(
+                        f'UPDATE {CHANNEL_TABLE} SET {assignments} WHERE channel_id=?',
+                        [*values.values(), self.channel_id],
+                    )
                     if not updated.rowcount:
                         raise TransRuntimeError(f'转发通道 {self.channel_id} 不存在')
                 else:
@@ -600,11 +606,21 @@ class TransRuntime:
         return True
 
     @staticmethod
-    def _normalize_sample(value, quality):
-        """对非有限浮点值（NaN/Inf）做安全归一化并置无效品质位 IV=128，防止每轮误判变化刷屏。"""
-        if isinstance(value, float) and not math.isfinite(value):
-            return 0.0, int(quality) | 128
-        return value, int(quality)
+    def _normalize_quality(quality) -> int:
+        """将源库状态码规整为 IEC 104 单字节质量位（0..255）。"""
+        raw = int(quality or 0)
+        if 0 <= raw <= 255:
+            return raw
+        masked = raw & 0xF1
+        return masked if masked else 128
+
+    @classmethod
+    def _normalize_sample(cls, value, quality):
+        """对非有限浮点值（NaN/Inf）与越界状态码做安全归一化，防止编码越界或每轮误判变化。"""
+        q = cls._normalize_quality(quality)
+        if value is None or (isinstance(value, float) and not math.isfinite(value)):
+            return 0.0, q | 128
+        return value, q
 
     def _error_backoff_map(self) -> dict[Any, tuple[float, float, str, float]]:
         table = getattr(self, "_point_error_backoff", None)
@@ -764,6 +780,14 @@ class TransRuntime:
                                   ip_whitelist=spec.ip_whitelist,
                                   **spec.protocol_config.as_dict())
             server.set_packet_handler(self.business.wrap_packet(self.logger.packet))
+            def _on_disconnect(peer, reason):
+                peer_text = f"{peer[0]}:{peer[1]}" if isinstance(peer, (tuple, list)) and len(peer) >= 2 else str(peer or "未知")
+                if reason in {"服务停止", "对端关闭 TCP 连接"}:
+                    self.logger.normal(f"IEC104 客户端连接关闭 peer={peer_text} 原因={reason}")
+                else:
+                    self._runtime_error(f"IEC104 链路异常断开 ({peer_text}): {reason}")
+                    self.logger.error(f"IEC104 链路异常断开 peer={peer_text} 原因={reason}")
+            server.set_disconnect_handler(_on_disconnect)
             from core.connection_trace import configure_history
             configure_history(server, self.db_path, 't', protocol='IEC104', channel_id=self.channel_id)
             for key, p in self.points.items():

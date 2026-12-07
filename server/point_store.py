@@ -73,10 +73,13 @@ class PointStore:
         pnt_no = int(row.get("pnt_no", 0))
         if kind not in {"yc", "yx", "yk", "yt"} or pnt_no < 1:
             raise ValueError("点定义必须包含有效的 kind 和正整数 pnt_no")
+        raw_value = row.get("value", 0)
+        if raw_value is None or (isinstance(raw_value, float) and not math.isfinite(raw_value)):
+            raw_value = False if kind in {"yx", "yk"} else 0.0
         item = PointValue(
             kind=kind,
             pnt_no=pnt_no,
-            value=coerce_value(kind, row.get("value", 0)),
+            value=coerce_value(kind, raw_value),
             status=int(row.get("status", 0) or 0),
             name=str(row.get("name", "") or ""),
         )

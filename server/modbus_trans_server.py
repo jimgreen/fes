@@ -173,7 +173,14 @@ class ModbusTcpTransServer(ModbusTcpServer):
                     blocks[index].append(SimData(address=row["address"], count=1,
                                                  values=value, datatype=DataType.BITS))
                 else:
-                    raw = self._encode(row, self._values.get((row.get("kind"), row.get("pnt_no")), row.get("value", 0)))
+                    init_val = self._values.get((row.get("kind"), row.get("pnt_no")), row.get("value", 0))
+                    if init_val is None or (isinstance(init_val, float) and not math.isfinite(init_val)):
+                        init_val = 0
+                    try:
+                        raw = self._encode(row, init_val)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        self._log("WARNING", f"Modbus 点 {row.get('kind')}/{row.get('pnt_no')} 初值 {init_val!r} 编码失败，已回落 0: {exc}")
+                        raw = self._encode(row, 0)
                     # A list already contains every register. count repeats
                     # the entire list and would overlap adjacent wide points.
                     blocks[index].append(SimData(address=row["address"], count=1,

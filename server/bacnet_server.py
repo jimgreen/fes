@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 from typing import Any, Callable, Iterable, Mapping
 
@@ -106,7 +107,10 @@ class BacnetServer(PacketTrace):
     def _bacnet_value(kind, value):
         if kind in {"yx", "yk"}:
             return "active" if bool(value) else "inactive"
-        return float(value)
+        if value is None:
+            return 0.0
+        num = float(value)
+        return num if math.isfinite(num) else 0.0
 
     @staticmethod
     def _plain_value(kind, value):

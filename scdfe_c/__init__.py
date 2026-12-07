@@ -174,6 +174,11 @@ def _worker_process_name(rtu_id: int, *, debug: bool = False) -> str:
     return f"scdfe_c-{'debug-' if debug else ''}rtu-{rtu_id}"
 
 
+_RTU_RUNTIME_ONLY_FIELDS = frozenset({
+    "status", "refresh_time", *(PROCESS_CONTROL_FIELDS - {"process_enable"}),
+})
+
+
 @lru_cache(maxsize=256)
 def _batch_update_sql(table: str, value_names: tuple[str, ...],
                       key_names: tuple[str, ...], value_indexes: tuple[int, ...]) -> str:
@@ -189,8 +194,13 @@ def _batch_update_sql(table: str, value_names: tuple[str, ...],
     key_start = len(set(value_indexes)) + 1
     predicate = " AND ".join(f"{quote_identifier(name)}=?{index}"
                              for index, name in enumerate(key_names, key_start))
+    # 后台运行态心跳/状态写入 fes_rtu_define 不应递增 _version，避免与运维停用/编辑触发 409 冲突。
+    bump_version = not (
+        table == "fes_rtu_define" and set(value_names).issubset(_RTU_RUNTIME_ONLY_FIELDS)
+    )
+    version_clause = ", _version=_version+1" if bump_version else ""
     return (
-        f"UPDATE {quote_identifier(table)} SET {assignments}, _version=_version+1 "
+        f"UPDATE {quote_identifier(table)} SET {assignments}{version_clause} "
         f"WHERE {predicate}"
     )
 
@@ -1254,7 +1264,7 @@ class ChannelWorker:
             return
         with self._write_transaction() as connection:
             connection.execute(
-                "UPDATE fes_rtu_define SET status=?, refresh_time=?, _version=_version+1 WHERE rtu_id=?",
+                "UPDATE fes_rtu_define SET status=?, refresh_time=? WHERE rtu_id=?",
                 (int(status), _now_ms(), self.spec.rtu_id),
             )
 
@@ -2734,7 +2744,7 @@ class ScdfeSupervisor:
         with self.store.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                f"UPDATE fes_rtu_define SET {assignments}, _version=_version+1 WHERE rtu_id=?",
+                f"UPDATE fes_rtu_define SET {assignments} WHERE rtu_id=?",
                 [*updates.values(), rtu_id],
             )
             connection.commit()

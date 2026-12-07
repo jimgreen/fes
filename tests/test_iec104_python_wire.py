@@ -315,6 +315,140 @@ finally:
         with self.assertRaisesRegex(IEC104Error, '模拟底层 socket 异常'):
             master.connect(timeout=0.05)
 
+    def test_out_of_range_quality_does_not_abort_general_interrogation(self):
+        from client.iec104 import IEC104Master
+        from server.iec104_server import IEC104Server
+
+        server = IEC104Server(ip='127.0.0.1', port=port())
+        server.add_point('yc', 1, data_type=13, value=220.5)
+        server.add_point('yc', 2, data_type=13, value=-12.25)
+        server.add_point('yx', 1, data_type=30, value=True)
+        # 模拟业务库扩展状态码（>255 或负值）进入监视量质量位
+        server.update_monitoring([
+            ('yc', 1, 220.5, 256),
+            ('yc', 2, -12.25, -1),
+            ('yx', 1, True, 0x100 | 0x80),
+        ], transmit=False)
+        client = IEC104Master('127.0.0.1', server.port, init='NONE')
+        client.add_point('yc', 1, data_type=13)
+        client.add_point('yc', 2, data_type=13)
+        client.add_point('yx', 1, data_type=30)
+        try:
+            server.start()
+            client.connect(2)
+            self.assertTrue(client.general_interrogation())
+            self.assertAlmostEqual(client.value('yc', 1).value, 220.5, places=3)
+            self.assertAlmostEqual(client.value('yc', 2).value, -12.25, places=3)
+            self.assertIs(client.value('yx', 1).value, True)
+            self.assertEqual(int(client.value('yc', 1).quality), 128)
+        finally:
+            client.close()
+            server.stop()
+
+    def test_accept_uses_peer_from_accept_and_cleans_up_on_established_error(self):
+        import errno
+        from core.iec104_python.transport import Link, Reactor
+        from core.iec104_python.types import ProtocolParameters
+
+        class DisconnectedAcceptedSock:
+            def __init__(self):
+                self.closed = False
+
+            def setblocking(self, _):
+                pass
+
+            def setsockopt(self, *_):
+                pass
+
+            def getpeername(self):
+                raise OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
+
+            def shutdown(self, *_):
+                raise OSError(errno.ENOTCONN, 'not connected')
+
+            def close(self):
+                self.closed = True
+
+        class DummySelector:
+            def __init__(self):
+                self.registered = {}
+
+            def register(self, fileobj, events, data):
+                self.registered[fileobj] = (events, data)
+
+            def unregister(self, fileobj):
+                self.registered.pop(fileobj, None)
+
+        class DummyOwner:
+            protocol_parameters = ProtocolParameters()
+
+            def __init__(self, fail_connected=False):
+                self.fail_connected = fail_connected
+                self.connected_peers = []
+                self.closed = []
+
+            def _connected(self, link):
+                if self.fail_connected:
+                    raise OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
+                self.connected_peers.append(link.peer)
+
+            def _closed(self, link, reason):
+                self.closed.append(reason)
+
+        # 1. 传入 accept 返回的 peer 时，即使 getpeername 报 ENOTCONN 也不崩溃
+        owner = DummyOwner()
+        reactor = Reactor(owner)
+        reactor.selector = DummySelector()
+        sock = DisconnectedAcceptedSock()
+        link = Link(reactor, sock, owner, connecting=False, peer=('198.120.0.246', 54321))
+        reactor.add(link)
+        self.assertEqual(owner.connected_peers, [('198.120.0.246', 54321)])
+
+        # 2. 若 established 抛出异常，Reactor.add 必须清理 selector 与 links
+        owner2 = DummyOwner(fail_connected=True)
+        reactor2 = Reactor(owner2)
+        reactor2.selector = DummySelector()
+        sock2 = DisconnectedAcceptedSock()
+        link2 = Link(reactor2, sock2, owner2, connecting=False, peer=('198.120.0.246', 54322))
+        with self.assertRaises(OSError):
+            reactor2.add(link2)
+        self.assertTrue(sock2.closed)
+        self.assertEqual(reactor2.links, [])
+        self.assertEqual(reactor2.selector.registered, {})
+
+    def test_scdfe_s_logs_protocol_disconnect_error_to_runtime_log(self):
+        from pathlib import Path
+        import tempfile
+        from scdfe_c.web.service import ScadaStore
+        from scdfe_s.web.iec104_service import IEC104Service
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = ScadaStore(Path(tmp.name) / 's.db')
+        self.addCleanup(store.close)
+        listen_port = port()
+        store.create_row('fes_rtu_define', {'rtu_id': 1, 'channel_id': 1, 'channel_type': 'iec104', 'name': '测试'})
+        store.create_row('fes_channel_iec104_define', {
+            'id': 1, 'channel_id': 1, 'rtu_addr': 1, 'remote_host': '127.0.0.1', 'remote_port': listen_port,
+        })
+        store.create_row('fes_yc_define', {'rtu_id': 1, 'pnt_no': 1, 'name': 'U', 'value': 1.0})
+        svc = IEC104Service(store, config_path=Path(tmp.name) / 'iec.json')
+        self.addCleanup(svc.close)
+        svc.start()
+        with socket.create_connection(('127.0.0.1', listen_port), timeout=2) as raw_sock:
+            # 发送畸形起始字节帧，触发服务端异常关闭并写入 ERROR 运行日志
+            raw_sock.sendall(b'\x00\x04\x07\x00\x00\x00')
+            raw_sock.settimeout(2)
+            self.assertEqual(raw_sock.recv(16), b'')
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            errors = [item for item in svc.logs(50, 'runtime') if item.get('level') == 'ERROR']
+            if any('链路异常断开' in item.get('message', '') for item in errors):
+                break
+            time.sleep(0.02)
+        errors = [item for item in svc.logs(50, 'runtime') if item.get('level') == 'ERROR']
+        self.assertTrue(any('链路异常断开' in item.get('message', '') for item in errors), errors)
+
 
 if __name__ == '__main__':
     unittest.main()

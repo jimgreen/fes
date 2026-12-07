@@ -333,6 +333,7 @@ class IEC104Service:
             command_handlers=handlers,
         )
         server.set_connect_handler(self._on_connect)
+        server.set_disconnect_handler(self._on_disconnect)
         from core.connection_trace import configure_history
         configure_history(server, self.store.db_path, 's', protocol='IEC104',
                           channel_id=rtu_channel_id(self.store, rtu_id), rtu_id=rtu_id)
@@ -491,6 +492,15 @@ class IEC104Service:
         self._configured_fields = set(payload.get("_overrides", ()))
         self._config = {key: value for key, value in payload.items() if key != "_overrides"}
 
+    def _on_disconnect(self, peer: Any, reason: str) -> None:
+        """将服务端连接断开及底层异常原因写入运行日志文件，便于故障定位。"""
+        peer_text = f"{peer[0]}:{peer[1]}" if isinstance(peer, (tuple, list)) and len(peer) >= 2 else str(peer or "未知")
+        if reason in {"服务停止", "对端关闭 TCP 连接"}:
+            self._record("INFO", f"IEC104 客户端连接关闭 peer={peer_text} 原因={reason}")
+            return
+        self._last_error = f"连接异常断开 ({peer_text}): {reason}"
+        self._record("ERROR", f"IEC104 链路异常断开 peer={peer_text} 原因={reason}", alert=True)
+
     def _sync_database_values(self, connection=None) -> int:
         started_ns = time.perf_counter_ns()
         try:
@@ -531,13 +541,15 @@ class IEC104Service:
                 timing.observe('s_source_read_ms',(time.perf_counter_ns()-read_started)/1e6)
             for kind, point_no, value, quality, stamp in rows:
                 key = (kind, int(point_no))
-                sample = (value, int(quality))
+                wire_quality = IEC104Server.normalize_quality_bits(quality)
+                sample = (value, wire_quality)
                 if key not in self._database_pending and self._database_samples.get(key) == sample:
                     continue
                 try:
                     actual = server.prepare_value(kind, point_no, value)
                 except Exception as exc:
                     LOG.warning("IEC104 数据库值无法转换 %s/%s: %s", kind, point_no, exc)
+                    self._record("ERROR", f"IEC104 数据库值无法转换 {kind}/{point_no}: {exc}")
                     continue
                 candidates.append((key, sample, actual))
                 source_times[key] = stamp
@@ -649,9 +661,11 @@ class IEC104Service:
                         last_err_text = err_text
                         next_err_log = now_m + 30.0
                         LOG.warning("IEC104 数据库值同步失败: %s", exc)
+                        self._record("ERROR", f"IEC104 数据库值同步失败: {exc}", alert=True)
                     backoff = min(2.0, max(0.1, backoff * 2.0))
         except Exception as exc:
             LOG.warning("IEC104 数据库同步线程启动失败: %s", exc)
+            self._record("ERROR", f"IEC104 数据库同步线程启动失败: {exc}", alert=True)
         finally:
             if connection is not None:
                 connection.close()

@@ -524,19 +524,37 @@ def _command_row(store: ScadaStore) -> dict[str, Any] | None:
         return None
 
 
+_COMMAND_RUNTIME_ONLY_FIELDS = frozenset({
+    "process_status", "process_pid", "process_start_time",
+    "process_stop_time", "process_heartbeat_time", "process_exit_code", "process_error",
+})
+
+
 def _update_command_row(store: ScadaStore, **values: Any) -> None:
     row = _command_row(store)
     if row is None:
         return
     allowed = set(row) - {"_version", "id"}
     values = {key: value for key, value in values.items() if key in allowed}
-    if values:
-        try:
-            store.update_row(COMMAND_TABLE, [1], values)
-        except Exception:
-            # The process registry remains authoritative if a deployment is
-            # upgrading its command schema while this process is stopping.
-            pass
+    if not values:
+        return
+    try:
+        # 仅更新心跳/进程状态等纯运行态字段时不递增 _version，避免 Web 修改指令服务配置触发 409 冲突。
+        if set(values).issubset(_COMMAND_RUNTIME_ONLY_FIELDS):
+            assignments = ", ".join(f'"{name}"=?' for name in values)
+            with store.connection() as con:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    f"UPDATE {COMMAND_TABLE} SET {assignments} WHERE id=1",
+                    list(values.values()),
+                )
+                con.commit()
+            return
+        store.update_row(COMMAND_TABLE, [1], values)
+    except Exception:
+        # The process registry remains authoritative if a deployment is
+        # upgrading its command schema while this process is stopping.
+        pass
 
 
 def run_process(db_path: str | Path | None = None, schema_dir: str | Path = SCHEMA_DIR, *,
@@ -631,6 +649,10 @@ def run_process(db_path: str | Path | None = None, schema_dir: str | Path = SCHE
             except RuntimeError:
                 raise
             except Exception as exc:  # keep the endpoint alive while recording failure
+                try:
+                    runtime_logger.error(f"TCP 指令服务运行周期异常: {exc}")
+                except Exception:
+                    pass
                 try:
                     lease.heartbeat(status=PROCESS_ERROR, error=str(exc), force=True)
                 except Exception:

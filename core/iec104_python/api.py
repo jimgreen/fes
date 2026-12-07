@@ -220,7 +220,7 @@ class Server:
         self.protocol_parameters=ProtocolParameters()
         self._stations={};self._lock=threading.RLock()
         self._reactor=Reactor(self);self.is_running=False
-        self._receive_raw=self._send_raw=self._connect=self._admit=self._reject=self._clock=self._unexpected=None
+        self._receive_raw=self._send_raw=self._connect=self._admit=self._reject=self._close=self._clock=self._unexpected=None
         self._trace_enabled=False;self._trace=deque();self._trace_dropped=0
         self._next_connection=0;self._next_periodic=0
         self._soe=None
@@ -243,6 +243,7 @@ class Server:
     def on_connect(self, callback): self._connect=callback
     def on_admit(self, callback): self._admit=callback
     def on_reject(self, callback): self._reject=callback
+    def on_close(self, callback): self._close=callback
     def on_receive_raw(self, callback): self._receive_raw=callback
     def on_send_raw(self, callback): self._send_raw=callback
     def on_clock_sync(self, callback): self._clock=callback
@@ -293,16 +294,27 @@ class Server:
                     invoke(self._reject, self, peer, 'connect_handler_rejected', detail)
                     sock.close();return
             self._next_connection+=1
-            link=Link(self._reactor,sock,self);link.ident=self._next_connection
+            link=Link(self._reactor,sock,self,peer=peer);link.ident=self._next_connection
             self._reactor.add(link)
+        except OSError as exc:
+            try: sock.close()
+            except OSError: pass
+            if exc.errno in {errno.ENOTCONN, errno.ECONNRESET, errno.EPIPE, errno.ECONNABORTED}:
+                LOG.debug('IEC104 peer disconnected during accept (%s): %s', peer, exc)
+            else:
+                LOG.exception('IEC104 connection admission failed')
         except Exception:
-            sock.close();LOG.exception('IEC104 connection admission failed')
+            try: sock.close()
+            except OSError: pass
+            LOG.exception('IEC104 connection admission failed')
 
     def _connected(self, link): self._record(link,10)
     def _active(self, link, active): self._record(link,12 if active else 13)
     def _closed(self, link, reason):
         self.last_error=reason
         link.selections.clear();self._record(link,11,reason.encode('utf8'))
+        try: invoke(self._close, self, link.peer, reason)
+        except Exception: LOG.exception('IEC104 close callback failed')
 
     def _raw(self, link, direction, frame):
         self._record(link,1 if direction=='RX' else 2,frame)

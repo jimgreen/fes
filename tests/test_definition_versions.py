@@ -113,6 +113,83 @@ class DefinitionVersionTests(unittest.TestCase):
         with reopened.connection() as connection:
             self.assertEqual(connection.execute('PRAGMA schema_version').fetchone()[0], schema_version)
 
+    def test_rtu_runtime_updates_do_not_bump_optimistic_version(self):
+        from scdfe_c import _batch_update_sql
+
+        before = self.store.get_row("fes_rtu_define", [7])["_version"]
+        sql = _batch_update_sql(
+            "fes_rtu_define",
+            ("process_status", "process_heartbeat_time", "process_error"),
+            ("rtu_id",),
+            (0, 1, 2),
+        )
+        self.assertNotIn("_version", sql)
+        with self.store.connection() as con:
+            con.execute(sql, (5, 1700000000000, "模拟重连错误", 7))
+            con.commit()
+        after = self.store.get_row("fes_rtu_define", [7])["_version"]
+        self.assertEqual(after, before)
+        # 使用原先缓存的 If-Match 版本停用 RTU 不应触发 409 冲突
+        updated = self.store.update_row("fes_rtu_define", [7], {"process_enable": 0}, if_match=before)
+        self.assertEqual(updated["process_enable"], 0)
+        self.assertEqual(updated["_version"], before + 1)
+
+        # 点表更新实时值仍保持 _version 递增契约
+        point_sql = _batch_update_sql("fes_yc_define", ("value", "status"), ("rtu_id", "pnt_no"), (0, 1))
+        self.assertIn("_version=_version+1", point_sql)
+
+    def test_command_server_and_scdfe_t_runtime_updates_keep_version_and_normalize_samples(self):
+        import math
+        from scdfe_c.command_server import _ensure_command_row, _update_command_row
+        from scdfe_t.trans import TransRuntime
+        from server.bacnet_server import BacnetServer
+        from server.point_store import PointStore, coerce_value
+
+        # 1. scdfe_c 指令服务心跳/运行态写入不递增 _version，修改配置正常递增
+        cmd_row = _ensure_command_row(self.store)
+        before_cmd_ver = cmd_row["_version"]
+        _update_command_row(
+            self.store,
+            process_status=2,
+            process_pid=12345,
+            process_heartbeat_time=1700000001000,
+            process_error="",
+        )
+        self.assertEqual(self.store.get_row("fes_scdfe_command_define", [1])["_version"], before_cmd_ver)
+        updated_cmd = self.store.update_row(
+            "fes_scdfe_command_define", [1], {"bind_port": 18890}, if_match=before_cmd_ver
+        )
+        self.assertEqual(updated_cmd["_version"], before_cmd_ver + 1)
+
+        # 2. scdfe_t 运行态状态/错误写入不递增 fes_scdfe_t_define._version，且样本质量规整为 0..255
+        t_row = self.store.create_row("fes_scdfe_t_define", {
+            "channel_id": 1, "name": "转发1", "protocol": "iec104", "bind_host": "0.0.0.0", "bind_port": 24040,
+        })
+        before_t_ver = t_row["_version"]
+        rt = TransRuntime(self.store.db_path, channel_id=1)
+        try:
+            self.assertTrue(rt._update_state(process_status=5, process_pid=0, process_error="模拟错误"))
+            self.assertEqual(self.store.get_row("fes_scdfe_t_define", [1])["_version"], before_t_ver)
+            self.assertEqual(rt._normalize_sample(12.5, 256), (12.5, 128))
+            self.assertEqual(rt._normalize_sample(None, 0), (0.0, 128))
+            self.assertEqual(rt._normalize_sample(math.nan, 0), (0.0, 128))
+        finally:
+            rt.store.close()
+
+        # 3. PointStore 与 BACnet 初始化加载 None/NaN 不崩溃，显式写入 NaN 仍校验拒绝
+        ps = PointStore([
+            {"kind": "yc", "pnt_no": 1, "value": None},
+            {"kind": "yc", "pnt_no": 2, "value": float("nan")},
+            {"kind": "yx", "pnt_no": 1, "value": None},
+        ])
+        self.assertEqual(ps.get("yc", 1).value, 0.0)
+        self.assertEqual(ps.get("yc", 2).value, 0.0)
+        self.assertIs(ps.get("yx", 1).value, False)
+        with self.assertRaises(ValueError):
+            coerce_value("yc", float("nan"))
+        self.assertEqual(BacnetServer._bacnet_value("yc", None), 0.0)
+        self.assertEqual(BacnetServer._bacnet_value("yc", float("inf")), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,18 @@ class Quality(IntFlag):
     Invalid = 128
 
 
+def normalize_quality(value) -> Quality:
+    """将业务库状态码规整为 IEC 104 合法的单字节质量位（0..255）。"""
+    if value is None:
+        return Quality.Good
+    raw = int(value)
+    if 0 <= raw <= 255:
+        return Quality(raw)
+    # 业务库扩展状态码（>255 或负值）保留低 8 位 IEC 104 标准质量位；若低位全 0 则标为 Invalid。
+    masked = raw & 0xF1
+    return Quality(masked if masked else int(Quality.Invalid))
+
+
 class Double(Enum):
     INTERMEDIATE = 0
     OFF = 1

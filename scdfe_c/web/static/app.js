@@ -2540,9 +2540,16 @@ async function controlRtu(row, action, button) {
     return;
   button.disabled = true;
   try {
-    await api("/api/rtus/" + encodeURIComponent(row.rtu_id), {
+    const rtuPath = "/api/rtus/" + encodeURIComponent(row.rtu_id);
+    // 确认弹窗期间后台状态可能刷新，先读取最新记录版本再提交启停控制。
+    let version = row._version;
+    try {
+      const latest = await api(rtuPath);
+      if (latest?.item?._version != null) version = latest.item._version;
+    } catch (_) {}
+    await api(rtuPath, {
       method: "PATCH",
-      headers: { "If-Match": String(row._version) },
+      headers: version != null ? { "If-Match": String(version) } : {},
       body: JSON.stringify(values),
     });
     toast("RTU 控制已写入，等待通信程序响应");
@@ -3747,13 +3754,15 @@ $("#thread-retry-errors")?.addEventListener("click", async () => {
   let count = 0;
   for (const row of errored) {
     try {
-      await api("/api/rtus/" + encodeURIComponent(row.rtu_id), {
+      const rtuPath = "/api/rtus/" + encodeURIComponent(row.rtu_id);
+      const current = await api(rtuPath);
+      await api(rtuPath, {
         method: "PATCH",
-        headers: { "If-Match": String(row._version) },
+        headers: { "If-Match": String(current.item?._version ?? row._version ?? "") },
         body: JSON.stringify({ process_enable: 0 }),
       });
-      const fresh = await api("/api/rtus/" + encodeURIComponent(row.rtu_id));
-      await api("/api/rtus/" + encodeURIComponent(row.rtu_id), {
+      const fresh = await api(rtuPath);
+      await api(rtuPath, {
         method: "PATCH",
         headers: { "If-Match": String(fresh.item?._version ?? "") },
         body: JSON.stringify({ process_enable: 1 }),
