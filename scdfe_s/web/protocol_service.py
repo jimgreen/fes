@@ -20,6 +20,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 from core.connection_policy import parse_ip_whitelist, parse_max_connections
 from core.packet_trace import service_packet_recorder
 from core.runtime_status import RuntimeStatusStore, now_ms, state_for
@@ -339,12 +340,16 @@ class ProtocolService:
         return self._merge_transport_config(dict(row) if row else {}, rtu_id,
                                             include_rtu=include_rtu)
 
+    def _apply_parameter_aliases(self, config, parameter):
+        """供子类将通道参数表中的异名字段映射为本地服务端监听参数。"""
+
     def _merge_transport_config(self, parameter, rtu_id, *, include_rtu=True):
         """Apply the same explicit overrides to individual and batched reads."""
         config = dict(self._config)
         for name, value in parameter.items():
             if name in self.DEFAULT_CONFIG and name not in self._configured_fields and value is not None:
                 config[name] = value
+        self._apply_parameter_aliases(config, parameter)
         item = self._validate_config(config)
         if include_rtu:
             item["effective_rtu_id"] = rtu_id
@@ -867,11 +872,25 @@ class ModbusTcpService(ProtocolService):
     LABEL = "Modbus-TCP"
     MODES = ("master", "server")
     DEFAULT_CONFIG = {
-        "rtu_id": None, "mode": "master", "bind_ip": "127.0.0.1", "listen_port": 1502,
+        "rtu_id": None, "mode": "master", "bind_ip": "0.0.0.0", "listen_port": 1502,
         "remote_host": "127.0.0.1", "remote_port": 502, "unit_id": 1, "response_timeout": 3.0,
         "connect_timeout": 3.0, "retry_count": 0, "keep_alive": 1,
         "max_connections": 0, "ip_whitelist": "",
     }
+
+    def _apply_parameter_aliases(self, config, parameter):
+        """将 Modbus TCP 通道参数表中的 remote_host/remote_port 映射为服务端监听地址与端口。"""
+        if "bind_ip" not in self._configured_fields and parameter.get("remote_host") is not None:
+            host = str(parameter["remote_host"]).strip()
+            if host:
+                config["bind_ip"] = host
+        if "listen_port" not in self._configured_fields and parameter.get("remote_port") is not None:
+            try:
+                port = int(parameter["remote_port"])
+                if 1 <= port <= 65535:
+                    config["listen_port"] = port
+            except (TypeError, ValueError):
+                pass
 
     def _validate_config(self, values):
         config = super()._validate_config(values)
@@ -888,7 +907,7 @@ class ModbusTcpService(ProtocolService):
             if config[key] <= 0: raise ProtocolServiceError(f"{key} 必须大于 0")
         config["retry_count"] = max(0, int(config.get("retry_count", 0)))
         config["keep_alive"] = _boolean(config.get("keep_alive", 1), "keep_alive")
-        config["bind_ip"] = str(config.get("bind_ip", "127.0.0.1"))
+        config["bind_ip"] = str(config.get("bind_ip", "0.0.0.0") or "").strip() or "0.0.0.0"
         config["remote_host"] = str(config.get("remote_host", "127.0.0.1"))
         try:
             config["max_connections"] = parse_max_connections(config.get("max_connections", 0))
@@ -959,7 +978,7 @@ class ModbusTcpServerService(ModbusTcpService):
     MODES = ("server",)
     CONFIG_NAME = "modbus_tcp_server_service_config.json"
     DEFAULT_CONFIG = {
-        "rtu_id": None, "mode": "server", "bind_ip": "127.0.0.1", "listen_port": 1502,
+        "rtu_id": None, "mode": "server", "bind_ip": "0.0.0.0", "listen_port": 1502,
         "remote_host": "127.0.0.1", "remote_port": 502, "unit_id": 1, "response_timeout": 3.0,
         "connect_timeout": 3.0, "retry_count": 0, "keep_alive": 1,
         "max_connections": 0, "ip_whitelist": "",
@@ -1292,14 +1311,37 @@ class OpcServerService(StandaloneServerService):
     CONFIG_NAME = "opc_server_service_config.json"
     PARAMETER_TABLE = "fes_channel_opc_define"
     DEFAULT_CONFIG = {
-        "rtu_id": None, "mode": "server", "simulation": 1, "bind_ip": "127.0.0.1",
+        "rtu_id": None, "mode": "server", "simulation": 1, "bind_ip": "0.0.0.0",
         "port": 4840, "endpoint_path": "/scada/server/", "namespace_uri": "urn:scada:server",
         "device_name": "SCADA OPC UA Server", "max_connections": 0, "ip_whitelist": "",
     }
 
+    def _apply_parameter_aliases(self, config, parameter):
+        """从 OPC 通道参数表的 opc_name (opc.tcp://host:port/path) 同步监听地址、端口与路径。"""
+        raw_url = str(parameter.get("opc_name") or "").strip()
+        if not raw_url:
+            return
+        try:
+            parsed = urlsplit(raw_url)
+        except ValueError:
+            return
+        if parsed.scheme not in {"opc.tcp", "opc.https", "https"}:
+            return
+        if "bind_ip" not in self._configured_fields and parsed.hostname:
+            config["bind_ip"] = parsed.hostname
+        if "port" not in self._configured_fields:
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            if port is not None and 1 <= port <= 65535:
+                config["port"] = port
+        if "endpoint_path" not in self._configured_fields and parsed.path and parsed.path != "/":
+            config["endpoint_path"] = parsed.path
+
     def _validate_config(self, values):
         config = super()._validate_config(values)
-        config["bind_ip"] = str(config.get("bind_ip", "127.0.0.1"))
+        config["bind_ip"] = str(config.get("bind_ip", "0.0.0.0") or "").strip() or "0.0.0.0"
         config["port"] = int(config.get("port", 4840))
         if not 1 <= config["port"] <= 65535:
             raise ProtocolServiceError("port 必须在 1..65535")
@@ -1328,14 +1370,14 @@ class BacnetServerService(StandaloneServerService):
     CONFIG_NAME = "bacnet_server_service_config.json"
     PARAMETER_TABLE = "fes_channel_bacnet_define"
     DEFAULT_CONFIG = {
-        "rtu_id": None, "mode": "server", "simulation": 1, "bind_ip": "127.0.0.1",
+        "rtu_id": None, "mode": "server", "simulation": 1, "bind_ip": "0.0.0.0",
         "bind_port": 47808, "device_id": 1001, "device_name": "SCADA BACnet Server",
         "max_connections": 0, "ip_whitelist": "",
     }
 
     def _validate_config(self, values):
         config = super()._validate_config(values)
-        config["bind_ip"] = str(config.get("bind_ip", "127.0.0.1"))
+        config["bind_ip"] = str(config.get("bind_ip", "0.0.0.0") or "").strip() or "0.0.0.0"
         config["bind_port"] = int(config.get("bind_port", 47808))
         if not 1 <= config["bind_port"] <= 65535:
             raise ProtocolServiceError("bind_port 必须在 1..65535")

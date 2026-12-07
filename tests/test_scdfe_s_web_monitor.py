@@ -261,6 +261,138 @@ class ScdfeSWebMonitorTests(unittest.TestCase):
             })
             self.assertGreater(changed_value["refresh_time"], unchanged["refresh_time"], kind)
 
+    def test_default_bind_ip_is_all_interfaces_and_syncs_from_channel_parameters(self):
+        # 1. 默认所有本地服务端绑定 0.0.0.0
+        for rid, protocol, expected_port, transport in (
+            (21, "iec104", 2404, "TCP"),
+            (22, "opc", 4840, "TCP"),
+            (23, "bacnet", 47808, "UDP"),
+        ):
+            self.store.create_row("fes_rtu_define", {
+                "rtu_id": rid, "channel_id": rid + 200, "channel_type": protocol,
+            })
+            status, payload = self.request("GET", f"/api/monitor/communications?rtu_id={rid}")
+            self.assertEqual(status, 200, payload)
+            self.assertEqual(
+                payload["items"][0]["endpoint"],
+                {"host": "0.0.0.0", "port": expected_port, "role": "listen", "transport": transport},
+            )
+        self.assertEqual(self.httpd.modbus_tcp_server_service.config()["bind_ip"], "0.0.0.0")
+
+        # 2. IEC104 通道参数 remote_host/remote_port 修改后立即同步到监控页与有效配置，清空回落 0.0.0.0
+        status, _ = self.request("POST", "/api/channels/21/parameters", {
+            "rtu_addr": 1, "remote_host": "198.120.0.200", "remote_port": 8404,
+        })
+        self.assertEqual(status, 201)
+        status, payload = self.request("GET", "/api/monitor/communications?rtu_id=21")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["items"][0]["endpoint"],
+            {"host": "198.120.0.200", "port": 8404, "role": "listen", "transport": "TCP"},
+        )
+        status, _ = self.request("PATCH", "/api/channels/21/parameters", {
+            "remote_host": None, "remote_port": 8405,
+        })
+        self.assertEqual(status, 200)
+        status, payload = self.request("GET", "/api/monitor/communications?rtu_id=21")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["items"][0]["endpoint"],
+            {"host": "0.0.0.0", "port": 8405, "role": "listen", "transport": "TCP"},
+        )
+
+        # 3. OPC UA 从 opc_name 解析监听地址与端口，BACnet 从 bind_ip/bind_port 透传，Modbus TCP 服务端从 remote_host/remote_port 映射
+        status, _ = self.request("POST", "/api/channels/22/parameters", {
+            "opc_name": "opc.tcp://198.120.0.200:4849/custom/opc/",
+        })
+        self.assertEqual(status, 201)
+        status, payload = self.request("GET", "/api/monitor/communications?rtu_id=22")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["items"][0]["endpoint"],
+            {"host": "198.120.0.200", "port": 4849, "role": "listen", "transport": "TCP"},
+        )
+        self.assertEqual(
+            self.httpd.channel_services(rtu_id=22)["opc-rtu-22"].config()["endpoint_path"],
+            "/custom/opc/",
+        )
+
+        status, _ = self.request("POST", "/api/channels/23/parameters", {
+            "bind_ip": "198.120.0.200", "bind_port": 47810,
+        })
+        self.assertEqual(status, 201)
+        status, payload = self.request("GET", "/api/monitor/communications?rtu_id=23")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["items"][0]["endpoint"],
+            {"host": "198.120.0.200", "port": 47810, "role": "listen", "transport": "UDP"},
+        )
+
+        self.store.create_row("fes_rtu_define", {
+            "rtu_id": 24, "channel_id": 224, "channel_type": "modbus-tcp",
+        })
+        status, _ = self.request("POST", "/api/channels/24/parameters", {
+            "remote_host": "198.120.0.200", "remote_port": 15020, "unit_id": 2,
+        })
+        self.assertEqual(status, 201)
+        mb_svc = self.httpd.channel_services(rtu_id=24)["modbus-tcp-rtu-24"]
+        mb_svc._config["mode"] = "server"
+        status, payload = self.request("GET", "/api/monitor/communications?rtu_id=24")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["items"][0]["endpoint"],
+            {"host": "198.120.0.200", "port": 15020, "role": "listen", "transport": "TCP"},
+        )
+
+        # 4. 显式 configure() 覆盖优先级高于通道参数表
+        iec_svc = self.httpd.channel_services(rtu_id=21)["iec104-rtu-21"]
+        iec_svc.configure({"bind_ip": "127.0.0.1", "port": 24049})
+        status, _ = self.request("PATCH", "/api/channels/21/parameters", {
+            "remote_host": "198.120.0.200", "remote_port": 8406,
+        })
+        self.assertEqual(status, 200)
+        status, payload = self.request("GET", "/api/monitor/communications?rtu_id=21")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["items"][0]["endpoint"],
+            {"host": "127.0.0.1", "port": 24049, "role": "listen", "transport": "TCP"},
+        )
+
+    def test_iec104_channel_starts_on_0_0_0_0_from_parameters_and_accepts_client(self):
+        import socket
+        from client import IEC104Master
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("0.0.0.0", 0))
+            port = probe.getsockname()[1]
+
+        self.store.create_row("fes_rtu_define", {
+            "rtu_id": 31, "channel_id": 231, "channel_type": "iec104", "name": "全网段测试站",
+        })
+        self.store.create_row("fes_channel_iec104_define", {
+            "id": 31, "channel_id": 231, "rtu_addr": 1, "remote_host": "0.0.0.0", "remote_port": port,
+        })
+        self.store.create_row("fes_yc_define", {"rtu_id": 31, "pnt_no": 1, "name": "电压", "value": 220.5})
+        self.store.create_row("fes_channel_iec104_point_define", {
+            "channel_id": 231, "kind": "yc", "pnt_no": 1, "io_address": 0x4001, "type_id": 1,
+        })
+
+        status, body = self.request("POST", "/api/monitor/communications/iec104-rtu-31/start", {})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["item"]["running"])
+        self.assertEqual(
+            body["item"]["endpoint"],
+            {"host": "0.0.0.0", "port": port, "role": "listen", "transport": "TCP"},
+        )
+        try:
+            client = IEC104Master("127.0.0.1", port, common_address=1, init="NONE")
+            self.addCleanup(client.close)
+            client.add_point("yc", 1)
+            client.connect(timeout=3)
+            self.assertTrue(client.general_interrogation())
+        finally:
+            self.request("POST", "/api/monitor/communications/iec104-rtu-31/stop", {})
+
 
 if __name__ == "__main__":
     unittest.main()

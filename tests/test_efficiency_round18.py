@@ -93,7 +93,7 @@ def test_many_rtus_use_bounded_config_queries_and_identical_config(monitor):
     finally:
         with handler.store.connection() as con:con.set_trace_callback(None)
     assert {name:status['config'] for name,status in statuses}==expected
-    assert len([s for s in sql if s.startswith('SELECT')])==3
+    assert len([s for s in sql if s.startswith('SELECT')])==4
     assert sql.count('BEGIN')==1 and sql.count('BEGIN IMMEDIATE')==1
 
 

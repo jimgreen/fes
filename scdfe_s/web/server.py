@@ -976,7 +976,7 @@ class ScadaHTTPServer(DatabaseSelectionMixin, ThreadingHTTPServer):
                     where += " AND r.rtu_id=?"
                     params = (int(rtu_id),)
                 rows = con.execute(
-                    "SELECT r.rtu_id, r.channel_type, r.name, p.remote_port "
+                    "SELECT r.rtu_id, r.channel_type, r.name, p.remote_host, p.remote_port, p.channel_id "
                     "FROM fes_rtu_define r LEFT JOIN fes_channel_iec104_define p "
                     "ON r.channel_type='iec104' AND p.channel_id=r.channel_id"
                     + where + " ORDER BY r.rtu_id", params,
@@ -990,13 +990,9 @@ class ScadaHTTPServer(DatabaseSelectionMixin, ThreadingHTTPServer):
                 slug = f"{channel_type}-rtu-{rtu_id}"
                 if slug in self._channel_service_cache:
                     service = self._channel_service_cache[slug]
-                    # 同步未运行 IEC104 通道在参数表中更新后的监听端口
-                    if channel_type == "iec104" and row[3] and not getattr(service, "_running", False):
-                        try:
-                            if "port" not in getattr(service, "_configured_fields", set()):
-                                service._config["port"] = int(row[3])
-                        except (TypeError, ValueError):
-                            pass
+                    # 仅在数据库存在对应通道参数行且服务未运行时同步监听地址与端口
+                    if channel_type == "iec104" and row[5] is not None and not service.running:
+                        self._sync_iec104_endpoint(service, row[3], row[4])
                     selected[slug] = service
                     continue
                 config_path = self.store.db_path.with_name(
@@ -1009,18 +1005,30 @@ class ScadaHTTPServer(DatabaseSelectionMixin, ThreadingHTTPServer):
                 service._config["rtu_id"] = rtu_id
                 if hasattr(service, "_configured_fields"):
                     service._configured_fields.add("rtu_id")
-                if channel_type == "iec104":
-                    # IEC104 test definitions use remote_port as the listen
-                    # port for each independent station.
-                    channel_port = row[3]
-                    if channel_port:
-                        try:
-                            service._config["port"] = int(channel_port)
-                        except (TypeError, ValueError):
-                            pass
+                if channel_type == "iec104" and row[5] is not None:
+                    # IEC104 通道参数表中的 remote_host / remote_port 作为本地模拟从站监听地址与端口
+                    self._sync_iec104_endpoint(service, row[3], row[4])
                 self._channel_service_cache[slug] = service
                 selected[slug] = service
             return selected
+
+    @staticmethod
+    def _sync_iec104_endpoint(service, remote_host, remote_port):
+        """将通道参数表中的远端地址与端口同步到未显式覆盖的 IEC104 监听配置。"""
+        overrides = getattr(service, "_configured_fields", set())
+        if "bind_ip" not in overrides:
+            host = str(remote_host).strip() if remote_host is not None else ""
+            service._config["bind_ip"] = host or IEC104Service.DEFAULT_CONFIG["bind_ip"]
+        if "port" not in overrides:
+            if remote_port in (None, "", 0):
+                service._config["port"] = IEC104Service.DEFAULT_CONFIG["port"]
+            else:
+                try:
+                    port = int(remote_port)
+                    if 1 <= port <= 65535:
+                        service._config["port"] = port
+                except (TypeError, ValueError):
+                    pass
 
 
 def _resolve_bind_port(port, service: str = "scdfe_s") -> int:

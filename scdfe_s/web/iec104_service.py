@@ -50,8 +50,9 @@ def _iso_now() -> str:
 class IEC104Service:
     """在 Web 进程内托管一个可重载的 IEC 104 服务端实例。"""
 
+    PARAMETER_TABLE = "fes_channel_iec104_define"
     DEFAULT_CONFIG = {
-        "bind_ip": "127.0.0.1",
+        "bind_ip": "0.0.0.0",
         "port": 2404,
         "rtu_id": None,
         "tick_rate_ms": 100,
@@ -88,6 +89,7 @@ class IEC104Service:
         self._database_sync_stop = threading.Event()
         self._database_sync_thread: threading.Thread | None = None
         self._config_error = None
+        self._configured_fields: set[str] = set()
         self._config = self._load_config()
         self._file_log = ServiceFileLog(store, "iec104", startup_catalog=startup_catalog, channel_required=True)
         initial_logs = self._file_log.recent(self.LOG_LIMIT, record="runtime")
@@ -117,12 +119,22 @@ class IEC104Service:
             payload = json.loads(self.config_path.read_text(encoding="utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("配置必须是对象")
+            explicit = payload.pop("_overrides", None)
+            if isinstance(explicit, list):
+                self._configured_fields = set(explicit) & set(self.DEFAULT_CONFIG)
+            else:
+                # 兼容旧版配置文件或手工精简 JSON：仅将与默认值不同的项视为显式覆盖。
+                self._configured_fields = {
+                    key for key, value in payload.items()
+                    if key in self.DEFAULT_CONFIG and value != self.DEFAULT_CONFIG[key]
+                }
             config.update(payload)
             return self._validate_config(config)
         except FileNotFoundError:
             pass
         except (OSError, TypeError, ValueError, OverflowError, RecursionError, IEC104ServiceError) as exc:
             self._config_error = f"读取配置失败，使用默认配置，保留原文件: {exc}"
+            self._configured_fields.clear()
         return self._validate_config(self.DEFAULT_CONFIG)
 
     @staticmethod
@@ -207,44 +219,80 @@ class IEC104Service:
     def _persist_config(self, config) -> None:
         write_config(self.config_path, config)
 
-    def _default_rtu_id(self) -> int | None:
-        with self.store.connection() as connection:
-            row = connection.execute(
-                "SELECT rtu_id FROM fes_rtu_define WHERE channel_type='iec104' ORDER BY rtu_id LIMIT 1"
-            ).fetchone()
+    def _default_rtu_id(self, con=None) -> int | None:
+        if con is None:
+            with self.store.connection() as connection:
+                return self._default_rtu_id(connection)
+        row = con.execute(
+            "SELECT rtu_id FROM fes_rtu_define WHERE channel_type='iec104' ORDER BY rtu_id LIMIT 1"
+        ).fetchone()
         return int(row[0]) if row else None
+
+    def _configured_rtu(self, con=None) -> int | None:
+        if self._server is not None:
+            return int(self._server.rtu_id)
+        if self._config.get("rtu_id") is not None:
+            return int(self._config["rtu_id"])
+        return self._default_rtu_id(con)
+
+    def _merge_transport_config(self, parameter: dict[str, Any], rtu_id: int | None, *, include_rtu: bool = True) -> dict[str, Any]:
+        """合并通道参数表中的监听地址/端口及连接策略（当服务配置未显式覆盖时生效）。"""
+        config = dict(self._config)
+        if parameter:
+            if "bind_ip" not in self._configured_fields and parameter.get("remote_host") is not None:
+                host = str(parameter["remote_host"]).strip()
+                if host:
+                    config["bind_ip"] = host
+            if "port" not in self._configured_fields and parameter.get("remote_port") is not None:
+                try:
+                    port = int(parameter["remote_port"])
+                    if 1 <= port <= 65535:
+                        config["port"] = port
+                except (TypeError, ValueError):
+                    pass
+            if "max_connections" not in self._configured_fields and not config.get("max_connections") and parameter.get("max_connections"):
+                try:
+                    config["max_connections"] = parse_max_connections(parameter["max_connections"])
+                except ValueError:
+                    pass
+            if "ip_whitelist" not in self._configured_fields and not config.get("ip_whitelist") and parameter.get("ip_whitelist"):
+                try:
+                    config["ip_whitelist"], _ = parse_ip_whitelist(parameter["ip_whitelist"])
+                except ValueError:
+                    pass
+        if include_rtu:
+            config["effective_rtu_id"] = rtu_id
+        else:
+            config["rtu_id"] = rtu_id
+        return config
 
     def _effective_config(self) -> dict[str, Any]:
         with self._lock:
-            config = dict(self._config)
-            if self._server is not None:
-                config["rtu_id"] = self._server.rtu_id
-            elif config.get("rtu_id") is None:
-                config["rtu_id"] = self._default_rtu_id()
-            # 合并通道参数表中的 max_connections 与 ip_whitelist（当服务配置未显式覆盖时生效）
-            rtu_id = config.get("rtu_id")
+            rtu_id = self._configured_rtu()
+            parameter: dict[str, Any] = {}
             if rtu_id is not None:
                 try:
                     with self.store.connection() as con:
                         row = con.execute(
-                            "SELECT p.max_connections, p.ip_whitelist FROM fes_rtu_define r "
+                            "SELECT p.remote_host, p.remote_port, p.max_connections, p.ip_whitelist "
+                            "FROM fes_rtu_define r "
                             "JOIN fes_channel_iec104_define p ON p.channel_id=r.channel_id "
                             "WHERE r.rtu_id=? LIMIT 1",
                             (int(rtu_id),),
                         ).fetchone()
                     if row is not None:
-                        if not config.get("max_connections") and row["max_connections"]:
-                            config["max_connections"] = parse_max_connections(row["max_connections"])
-                        if not config.get("ip_whitelist") and row["ip_whitelist"]:
-                            config["ip_whitelist"], _ = parse_ip_whitelist(row["ip_whitelist"])
+                        parameter = dict(row)
                 except Exception:
                     pass
-            return config
+            return self._merge_transport_config(parameter, rtu_id, include_rtu=False)
 
     def config(self) -> dict[str, Any]:
         with self._lock:
+            effective = self._effective_config()
             config = dict(self._config)
-            config["effective_rtu_id"] = self._effective_config()["rtu_id"]
+            for key in ("bind_ip", "port", "max_connections", "ip_whitelist"):
+                config[key] = effective[key]
+            config["effective_rtu_id"] = effective["rtu_id"]
         return config
 
     def _build_server(self) -> IEC104Server:
@@ -414,6 +462,8 @@ class IEC104Service:
             updated = dict(self._config)
             updated.update(values)
             updated = self._validate_config(updated)
+            previous = {**self._config, "_overrides": sorted(self._configured_fields)}
+            candidate = {**updated, "_overrides": sorted(self._configured_fields | values.keys())}
             changed_keys = {k for k, v in updated.items() if self._config.get(k) != v}
             if (
                 self._server is not None
@@ -422,8 +472,8 @@ class IEC104Service:
                 and changed_keys.issubset({"max_connections", "ip_whitelist"})
             ):
                 # 仅调整连接数上限或 IP 白名单时热更新守卫，不断开既有客户端。
-                write_config(self.config_path, updated)
-                self._config = updated
+                write_config(self.config_path, candidate)
+                self._adopt_config(candidate)
                 self._server.update_access_policy(
                     max_connections=updated["max_connections"],
                     ip_whitelist=updated["ip_whitelist"],
@@ -434,11 +484,12 @@ class IEC104Service:
                     f"IP白名单={updated['ip_whitelist'] or '不限制'}",
                 )
                 return self.config()
-            return apply_config(self, self._config, updated, self._adopt_config, IEC104ServiceError,
+            return apply_config(self, previous, candidate, self._adopt_config, IEC104ServiceError,
                                 active=self._server is not None)
 
-    def _adopt_config(self, config):
-        self._config = config
+    def _adopt_config(self, payload):
+        self._configured_fields = set(payload.get("_overrides", ()))
+        self._config = {key: value for key, value in payload.items() if key != "_overrides"}
 
     def _sync_database_values(self, connection=None) -> int:
         started_ns = time.perf_counter_ns()
@@ -877,10 +928,10 @@ class IEC104Service:
             LOG.exception("写入 IEC104 通道运行状态失败: rtu_id=%s", rtu_id)
 
     def status(self, *, point_counts: dict[int, int] | None = None,
-               runtime_batch=None, channel_info=None) -> dict[str, Any]:
+               runtime_batch=None, channel_info=None, resolved_config=None) -> dict[str, Any]:
         with self._lock:
             server = self._server
-            config = self.config()
+            config = self.config() if resolved_config is None else resolved_config
             with self._log_lock:
                 connections = list(self._connections)
             policy = (
