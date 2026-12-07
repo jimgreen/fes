@@ -453,7 +453,7 @@
     const tw = window.ScadaTimeWindow
       ? window.ScadaTimeWindow.create({
           unit: 'hour',
-          panMode: 'left',
+          panMode: 'right',
           getNow: () => serverNow(),
           onChange: () => {
             customZoom = null;
@@ -784,9 +784,11 @@
         context.restore();
       }
 
-      // 4. 测量时间文本实际宽度，计算防重叠 X 轴步长并安全绘制横坐标刻度与横轴标题。
+      // 4. 测量时间文本实际宽度，计算防重叠 X 轴步长并精确绘制首/中/尾横坐标刻度与横轴标题。
       context.font = tickFont;
-      const clock = end - start >= 3600000 || new Date(start).toDateString() !== new Date(end).toDateString() ? FULL_TIME : TIME;
+      const clock = end - start >= 32 * DAY || new Date(start).getFullYear() !== new Date(end).getFullYear()
+        ? YEAR_DATE
+        : (end - start >= 3600000 || new Date(start).toDateString() !== new Date(end).toDateString() ? FULL_TIME : TIME);
       const sampleTimeW = Math.ceil(Math.max(
         context.measureText(clock.format(start)).width,
         context.measureText(clock.format(end)).width,
@@ -806,8 +808,13 @@
         if (dashed) context.setLineDash([]);
       };
       context.textBaseline = 'middle';
+      // 预先保留右端终刻度位置，确保自然周期最右精准标注 59:59 / 23:59:59 / 月末
+      const endText = clock.format(end);
+      const endLabelW = context.measureText(endText).width;
+      const endDrawX = Math.min(width - 4, right);
+      const endLabelLeft = endDrawX - endLabelW;
       let lastXLabelRight = -Infinity;
-      for (let time = Math.ceil(start / tickStep) * tickStep; time <= end; time += tickStep) {
+      const drawTick = (time, forceAlign = null) => {
         const tickX = x(time);
         grid(tickX, bottom, tickX, bottom + 4, axisLineColor);
         const text = clock.format(time);
@@ -815,8 +822,16 @@
         let labelLeft = tickX - labelW / 2;
         let labelRight = tickX + labelW / 2;
         let drawX = tickX;
-        let align = 'center';
-        if (labelLeft < 4) {
+        let align = forceAlign || 'center';
+        if (align === 'left') {
+          drawX = Math.max(4, tickX);
+          labelLeft = drawX;
+          labelRight = drawX + labelW;
+        } else if (align === 'right') {
+          drawX = Math.min(width - 4, tickX);
+          labelRight = drawX;
+          labelLeft = drawX - labelW;
+        } else if (labelLeft < 4) {
           labelLeft = 4;
           labelRight = 4 + labelW;
           drawX = 4;
@@ -827,13 +842,20 @@
           drawX = width - 4;
           align = 'right';
         }
+        if (forceAlign !== 'right' && labelRight + 10 > endLabelLeft) return;
         if (labelLeft >= lastXLabelRight + 10 && labelRight <= width - 4) {
           context.fillStyle = tickTextColor;
           context.textAlign = align;
           context.fillText(text, drawX, bottom + 15);
           lastXLabelRight = labelRight;
         }
+      };
+      drawTick(start, 'left');
+      for (let time = Math.ceil(start / tickStep) * tickStep; time < end; time += tickStep) {
+        if (time <= start) continue;
+        drawTick(time);
       }
+      drawTick(end, 'right');
       grid(left, bottom, right, bottom, axisLineColor);
       if (showXAxisTitle) {
         context.fillStyle = tickTextColor;
@@ -1073,7 +1095,7 @@
             : 'hour';
           tw.setState({
             unit: view.tw_unit || fallbackUnit,
-            panMode: view.tw_pan_mode || 'left',
+            panMode: view.tw_pan_mode || 'right',
             pinnedMs: Number.isFinite(view.tw_pinned_ms) ? view.tw_pinned_ms : null,
           }, {silent: true});
         }
@@ -1691,7 +1713,7 @@
     zoomOutBtn.addEventListener('click', () => zoomWindow(2));
     resetZoomBtn.addEventListener('click', () => {
       customZoom = null;
-      if (tw) tw.reset('hour', 'left');
+      if (tw) tw.reset('hour', 'right');
       else toolbarChanged(resetZoomBtn);
     });
     chart.addEventListener('wheel', event => {
