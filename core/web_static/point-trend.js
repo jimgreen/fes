@@ -210,6 +210,85 @@
     return {rows, height: rows.length ? 6 + rows.length * rowH + 4 : 0, rowH, padX, iconW, iconGap, itemGap};
   }
 
+  function pad2(value) {
+    return String(value).padStart(2, '0');
+  }
+
+  function formatFullMsTime(ms) {
+    if (ms === null || ms === undefined || ms === '' || !Number.isFinite(Number(ms)) || Number(ms) <= 0) return '—';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.valueOf())) return String(ms);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
+      `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+  }
+
+  function formatClockMsTime(ms) {
+    if (ms === null || ms === undefined || ms === '' || !Number.isFinite(Number(ms)) || Number(ms) <= 0) return '—';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.valueOf())) return String(ms);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+  }
+
+  // 解析曲线绘点时间戳（毫秒）：优先采用测点 refresh_time（source_time_ms），无效时回退后台采样时刻 time_ms。
+  function resolvePlotTimeMs(pt) {
+    const src = Number(pt?.source_time_ms);
+    if (Number.isFinite(src) && src > 0) return src;
+    const poll = Number(pt?.time_ms);
+    return Number.isFinite(poll) && poll > 0 ? poll : null;
+  }
+
+  // 保持样本数组严格按 time 升序，支持同 refresh_time 原地更新与乱序安全插入。
+  function upsertSample(samples, entry, maxPoints) {
+    const len = samples.length;
+    if (!len || entry.time > samples[len - 1].time) {
+      samples.push(entry);
+    } else if (entry.time === samples[len - 1].time) {
+      const prev = samples[len - 1];
+      prev.value = entry.value;
+      prev.quality = entry.quality;
+      prev.invalid = entry.invalid;
+      prev.sourceTime = entry.sourceTime;
+      prev.sampleTime = Math.max(prev.sampleTime || 0, entry.sampleTime || 0) || null;
+    } else {
+      let low = 0, high = len;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (samples[mid].time < entry.time) low = mid + 1;
+        else high = mid;
+      }
+      if (samples[low]?.time === entry.time) {
+        const prev = samples[low];
+        prev.value = entry.value;
+        prev.quality = entry.quality;
+        prev.invalid = entry.invalid;
+        prev.sourceTime = entry.sourceTime;
+        prev.sampleTime = Math.max(prev.sampleTime || 0, entry.sampleTime || 0) || null;
+      } else {
+        samples.splice(low, 0, entry);
+      }
+    }
+    const discard = samples.length - maxPoints;
+    if (discard > 0) samples.splice(0, discard);
+  }
+
+  // 计算「跟随当前时刻」滚动窗口：以校准后的服务器时刻为基准，兼顾超前样本与独立仿真时间轴。
+  function computeRollingWindow(now, duration, alignmentValue, latestPlot = 0, latestPoll = 0) {
+    let anchor = now;
+    if (latestPlot > 0) {
+      if (latestPlot > anchor) {
+        anchor = latestPlot;
+      } else if (latestPoll > 0 && (now - latestPoll) <= 30000 && (anchor - latestPlot) >= duration) {
+        anchor = latestPlot;
+      }
+    }
+    const target = Math.min(60000, Math.max(1000, duration / 40));
+    const quantum = (alignmentValue === 'auto'
+      ? TIME_STEPS.find(seconds => seconds * 1000 >= target)
+      : Number(alignmentValue)) * 1000;
+    const end = Math.ceil(anchor / quantum) * quantum;
+    return {start:end - duration, end};
+  }
+
   function nearestSample(samples, time) {
     let first = 0, last = samples.length;
     while (first < last) {
@@ -357,7 +436,7 @@
 
     const series = new Map();
     let recordingKeys = new Set();
-    let historyTimer, rollTimer, frame, lastSample = 0, colorIndex = 0;
+    let historyTimer, rollTimer, frame, lastSample = 0, lastPollCursorMs = 0, serverTimeOffsetMs = null, colorIndex = 0;
     let duration = 600000, fixed = null;
     let databaseChanged = false, pageHidden = false, wasReadingActive = false;
     let ready = false, reading = false, restoring = false, pendingSaves = 0;
@@ -443,19 +522,33 @@
                   color:item.color.value, width:item.thickness,
                   intervalSeconds:item.intervalSeconds, retentionPoints:item.retentionPoints,
                   value:latest?.value ?? null, invalid:latest?.invalid ?? false, quality:latest?.quality ?? null,
-                  timeMs:latest?.time ?? null, sourceTimeMs:latest?.sourceTime ?? null, recording:recordingKeys.has(item.key)};
+                  timeMs:latest?.time ?? null, sourceTimeMs:latest?.sourceTime ?? null,
+                  sampleTimeMs:latest?.sampleTime ?? null, recording:recordingKeys.has(item.key)};
         }),
       });
     }
 
-    function timeRange(now = Date.now()) {
+    function serverNow() {
+      return serverTimeOffsetMs === null ? Date.now() : Date.now() + serverTimeOffsetMs;
+    }
+
+    function latestVisibleBounds() {
+      let latestPlot = 0;
+      let latestPoll = 0;
+      for (const item of series.values()) {
+        if (!item.visible.checked) continue;
+        const last = item.samples.at(-1);
+        if (!last) continue;
+        if (last.time > latestPlot) latestPlot = last.time;
+        if ((last.sampleTime || 0) > latestPoll) latestPoll = last.sampleTime;
+      }
+      return {latestPlot, latestPoll};
+    }
+
+    function timeRange(now = serverNow()) {
       if (fixed && mode.value === 'fixed') return fixed;
-      const target = Math.min(60000, Math.max(1000, duration / 40));
-      const quantum = (alignment.value === 'auto'
-        ? TIME_STEPS.find(seconds => seconds * 1000 >= target)
-        : Number(alignment.value)) * 1000;
-      const end = Math.ceil(now / quantum) * quantum;
-      return {start:end - duration, end};
+      const {latestPlot, latestPoll} = latestVisibleBounds();
+      return computeRollingWindow(now, duration, alignment.value, latestPlot, latestPoll);
     }
 
     function updateStatus(axisErrors, start, end) {
@@ -464,7 +557,7 @@
       warning.hidden = !message;
       const rangeText = FULL_TIME.format(start) + ' – ' + FULL_TIME.format(end);
       metaStatus.textContent = lastSample
-        ? rangeText + ' · 采样 ' + TIME.format(lastSample)
+        ? rangeText + ' · 刷新 ' + formatClockMsTime(lastSample)
         : rangeText;
       for (const item of series.values()) {
         const latest = item.samples.at(-1);
@@ -850,7 +943,7 @@
     function scheduleRoll() {
       clearTimeout(rollTimer);
       if (!canDraw() || mode.value !== 'rolling') return;
-      const delay = Math.max(50, timeRange().end - Date.now() + 15);
+      const delay = Math.min(60000, Math.max(50, timeRange().end - serverNow() + 15));
       rollTimer = setTimeout(() => {
         scheduleDraw();
         scheduleRoll();
@@ -863,11 +956,11 @@
       if (discard > 0) item.samples.splice(0, discard);
     }
 
-    function appendSample(item, time, value, quality, sourceTime) {
-      if (item.samples.at(-1)?.time >= time) return;
+    function appendSample(item, time, value, quality, sourceTime, sampleTime = null) {
+      if (!Number.isFinite(time) || time <= 0) return;
       const badQuality = quality !== null && quality !== undefined && Number(quality) !== 0;
-      item.samples.push({time, value, quality, sourceTime, invalid: badQuality});
-      trimItemSamples(item);
+      const limit = Math.min(MAX_RETENTION_POINTS, Math.max(MIN_RETENTION_POINTS, item.retentionPoints || DEFAULT_RETENTION_POINTS));
+      upsertSample(item.samples, {time, value, quality, sourceTime, sampleTime, invalid: badQuality}, limit);
     }
 
     function currentSettings() {
@@ -980,10 +1073,15 @@
       if (isSelectPopupActive()) { queueHistory(400); return; }
       reading = true;
       const version = settingsVersion;
-      const after = lastSample;
+      const after = lastPollCursorMs;
       let nextDelay = pollDelayMs();
       try {
+        const reqStartedAt = Date.now();
         const result = await historyApi('?after_ms=' + after, {signal:AbortSignal.timeout(12000)});
+        const reqFinishedAt = Date.now();
+        if (Number.isFinite(result?.server_time_ms) && result.server_time_ms > 0) {
+          serverTimeOffsetMs = result.server_time_ms - Math.round((reqStartedAt + reqFinishedAt) / 2);
+        }
         if (version !== settingsVersion) { nextDelay = 0; return; }
         const prevDataSig = serverSettings ? dataSignature(JSON.parse(serverSettings)) : '';
         const nextDataSig = dataSignature(result.settings);
@@ -1001,21 +1099,27 @@
         nextDelay = pollDelayMs();
         // 仅当测点集合或单点采样周期/留存点数变更时才重载全量样本，折叠/改颜色等纯视图变化不重拉。
         if (dataChangedOnServer && after) {
-          lastSample = 0;
+          lastPollCursorMs = 0;
           nextDelay = 0;
           return;
         }
         const items = (result.settings?.series || []).map(entry =>
           series.get(JSON.stringify(pointKey(entry.point))));
-        if (!after) for (const item of items) if (item) item.samples.length = 0;
+        if (!after) {
+          lastSample = 0;
+          for (const item of items) if (item) item.samples.length = 0;
+        }
         const perSeries = Array.isArray(result.series_samples) ? result.series_samples : [];
         for (const [index, item] of items.entries()) {
           if (!item) continue;
           const rows = Array.isArray(perSeries[index]) ? perSeries[index] : [];
           for (const pt of rows) {
+            if (Number.isFinite(pt?.time_ms)) lastPollCursorMs = Math.max(lastPollCursorMs, pt.time_ms);
+            const plotTime = resolvePlotTimeMs(pt);
+            if (plotTime === null) continue;
             const value = Number.isFinite(pt?.value) ? pt.value : null;
-            appendSample(item, pt.time_ms, value, pt?.quality ?? null, pt?.source_time_ms ?? null);
-            lastSample = Math.max(lastSample, pt.time_ms);
+            appendSample(item, plotTime, value, pt?.quality ?? null, pt?.source_time_ms ?? null, pt?.time_ms ?? null);
+            lastSample = Math.max(lastSample, plotTime);
           }
         }
       } catch (error) {
@@ -1052,6 +1156,7 @@
         } catch (error) {
           ++settingsVersion;
           serverSettings = queuedSettings = '';
+          lastPollCursorMs = 0;
           lastSample = 0;
           ready = false;
           syncCheckboxes();
@@ -1277,6 +1382,7 @@
       series.delete(item.key);
       item.controls.remove();
       if (!series.size) {
+        lastPollCursorMs = 0;
         lastSample = 0;
         if (!databaseChanged) fetchError = '';
         if (seriesDialog.open) seriesDialog.close();
@@ -1337,7 +1443,7 @@
         } else {
           retentionInput.value = item.retentionPoints;
         }
-        if (event.target === retentionInput || event.target === intervalInput) lastSample = 0;
+        if (event.target === retentionInput || event.target === intervalInput) lastPollCursorMs = 0;
         scheduleDraw();
         saveSettings();
       });
@@ -1347,7 +1453,7 @@
       });
       removeButton.addEventListener('click', () => remove(item));
       if (!restoring) {
-        lastSample = 0;
+        lastPollCursorMs = 0;
         if (displayState !== 'hidden') panel.open = true;
         changedSelection();
       }
@@ -1398,7 +1504,7 @@
 
     function toolbarChanged(control) {
       settingsChanged();
-      if (control !== alignment) lastSample = 0;
+      if (control !== alignment) lastPollCursorMs = 0;
       saveSettings();
     }
 
@@ -1442,7 +1548,7 @@
         }
       }
       if (!changed) return true;
-      if (dataChanged) lastSample = 0;
+      if (dataChanged) lastPollCursorMs = 0;
       scheduleDraw();
       saveSettings();
       return true;
@@ -1460,10 +1566,21 @@
       if (!ready || databaseChanged || !item) return false;
       revealTrendPane();
       panel.open = true;
+      let needsSave = false;
       if (!item.visible.checked) {
         applyDisplayState(item, item.axis.value === 'right' ? 'right' : 'left');
-        saveSettings();
+        needsSave = true;
       }
+      if (mode.value === 'fixed' && fixed && item.samples.length) {
+        const hasInWindow = item.samples.some(pt => pt.time >= fixed.start && pt.time <= fixed.end && pt.value !== null);
+        if (!hasInWindow) {
+          mode.value = 'rolling';
+          fixed = null;
+          settingsChanged();
+          needsSave = true;
+        }
+      }
+      if (needsSave) saveSettings();
       updateActivity();
       requestAnimationFrame(() => chart.scrollIntoView({block:'nearest'}));
       return true;
@@ -1491,7 +1608,7 @@
       const nextStart = timeRange().start;
       clearTimeout(zoomSaveTimer);
       zoomSaveTimer = setTimeout(() => {
-        if (nextStart < prevStart) lastSample = 0;
+        if (nextStart < prevStart) lastPollCursorMs = 0;
         saveSettings();
       }, 350);
     }
@@ -1959,5 +2076,14 @@
     return {checkbox, bindRow, syncCheckboxes, updateSeriesConfig, removeSeries, showSeries};
   }
 
-  window.scadaPointTrend = {mount};
+  window.scadaPointTrend = {
+    mount,
+    _internals: {
+      formatFullMsTime,
+      formatClockMsTime,
+      resolvePlotTimeMs,
+      upsertSample,
+      computeRollingWindow,
+    },
+  };
 })();

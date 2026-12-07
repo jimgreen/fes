@@ -1151,12 +1151,10 @@ function renderTable() {
               const watchAttr = isWatch ? ' data-watch-val="' + esc(rawVal ?? "") + '"' : "";
               let titleText = rawVal ?? "—";
               let contentHtml = cellValue(colName, rawVal, schema.head.eng_name);
-              if (colName === "refresh_time" && window.scadaTableReconcile?.formatRelativeTime) {
-                const rel = window.scadaTableReconcile.formatRelativeTime(rawVal, 60);
-                titleText = rel.full;
-                contentHtml =
-                  '<span class="' + (rel.stale ? "scada-stale" : "") + '">' + esc(rel.text) + "</span>" +
-                  (rel.stale ? '<span class="scada-stale-tag">陈旧</span>' : "");
+              if (colName === "refresh_time") {
+                const formatted = fmtTime(rawVal);
+                titleText = formatted === "—" ? "—" : `${formatted} (${rawVal} ms)`;
+                contentHtml = '<span class="scada-num">' + esc(formatted) + "</span>";
               } else if ((colName === "status" || colName === "raw_status") && pointKinds.includes(state.resource) && window.scadaTableReconcile?.decodePointStatus) {
                 const st = window.scadaTableReconcile.decodePointStatus(rawVal);
                 titleText = st.detail;
@@ -1916,7 +1914,7 @@ function padTimePart(value) {
   return String(value).padStart(2, "0");
 }
 function fmtTime(value) {
-  if (!value) return "—";
+  if (value === null || value === undefined || value === "" || Number(value) <= 0) return "—";
   const date = new Date(Number(value));
   return Number.isNaN(date.valueOf())
     ? String(value)
@@ -1930,7 +1928,9 @@ function fmtTime(value) {
         ":" +
         padTimePart(date.getMinutes()) +
         ":" +
-        padTimePart(date.getSeconds());
+        padTimePart(date.getSeconds()) +
+        "." +
+        String(date.getMilliseconds()).padStart(3, "0");
 }
 function fmtClockTime(value) {
   if (!value) return "—";

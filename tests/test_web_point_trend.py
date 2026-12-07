@@ -4,7 +4,9 @@ from contextlib import closing, contextmanager, nullcontext
 import http.client
 import json
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -338,6 +340,94 @@ class PointTrendTests(unittest.TestCase):
                 self.assertEqual(item["retention_points"], 10000)
                 migrated = {s["time_ms"]: s["value"] for s in result["series_samples"][0]}
                 self.assertEqual(migrated.get(legacy_stamp), 8.25)
+
+    def test_frontend_trend_refresh_time_axis_clock_sync_and_css_contrast(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        trend_js = (repo_root / "core" / "web_static" / "point-trend.js").read_text(encoding="utf-8")
+        trends_css = (repo_root / "core" / "web_static" / "point-trends-page.css").read_text(encoding="utf-8")
+        theme_css = (repo_root / "core" / "web_static" / "ui-theme.css").read_text(encoding="utf-8")
+        # 静态契约：表格内嵌控件必须显式强制主题主字色，防止被 workbench.css 覆盖为暗色
+        self.assertIn("color: var(--text-primary, #164a55) !important;", trends_css)
+        self.assertIn(".workbench .trend-cell-input", theme_css)
+        self.assertIn("serverTimeOffsetMs", trend_js)
+        self.assertIn("lastPollCursorMs", trend_js)
+
+        node = shutil.which("node")
+        if not node:
+            return
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const assert = require('assert');
+const root = process.argv[1];
+
+const sandbox = {
+  window: {},
+  document: { documentElement: { dataset: {} } },
+  Intl,
+  Date,
+  Math,
+  Number,
+  String,
+  Array,
+  Object,
+  Set,
+  Map,
+  JSON,
+  console,
+};
+sandbox.globalThis = sandbox.window;
+vm.runInNewContext(fs.readFileSync(path.join(root, 'core/web_static/point-trend.js'), 'utf8'), sandbox);
+const internals = sandbox.window.scadaPointTrend._internals;
+
+// 1. 优先使用 refresh_time (source_time_ms)，为空或 <=0 回退采样时刻 time_ms
+assert.strictEqual(internals.resolvePlotTimeMs({ time_ms: 1796600000500, source_time_ms: 1796600000123 }), 1796600000123);
+assert.strictEqual(internals.resolvePlotTimeMs({ time_ms: 1796600000500, source_time_ms: 0 }), 1796600000500);
+assert.strictEqual(internals.resolvePlotTimeMs({ time_ms: 1796600000500, source_time_ms: null }), 1796600000500);
+
+// 2. 同 refresh_time 原地去重更新、乱序安全插入、按留存点数裁剪
+const samples = [];
+internals.upsertSample(samples, { time: 2000, value: 10, quality: 0, sourceTime: 2000, sampleTime: 2010, invalid: false }, 3);
+internals.upsertSample(samples, { time: 2000, value: 12, quality: 0, sourceTime: 2000, sampleTime: 2050, invalid: false }, 3);
+assert.strictEqual(samples.length, 1);
+assert.strictEqual(samples[0].value, 12);
+assert.strictEqual(samples[0].sampleTime, 2050);
+internals.upsertSample(samples, { time: 1500, value: 8, quality: 0, sourceTime: 1500, sampleTime: 2060, invalid: false }, 3);
+internals.upsertSample(samples, { time: 3000, value: 20, quality: 0, sourceTime: 3000, sampleTime: 3010, invalid: false }, 3);
+internals.upsertSample(samples, { time: 4000, value: 30, quality: 0, sourceTime: 4000, sampleTime: 4010, invalid: false }, 3);
+assert.deepStrictEqual(samples.map(s => s.time), [2000, 3000, 4000]);
+
+// 3. 滚动窗口：最新样本超前于墙钟时自动覆盖；仿真时钟活跃采样时自动锚定
+const duration = 600000;
+const serverNow = 1796600000000;
+const ahead = internals.computeRollingWindow(serverNow, duration, 'auto', serverNow + 90000, serverNow);
+assert.ok(ahead.end >= serverNow + 90000, '窗口右边界必须覆盖超前样本');
+assert.strictEqual(ahead.end - ahead.start, duration);
+
+const simTime = 1700000000000; // 远早于现实墙钟的仿真 refresh_time
+const simWin = internals.computeRollingWindow(serverNow, duration, 'auto', simTime, serverNow - 2000);
+assert.ok(simTime >= simWin.start && simTime <= simWin.end, '活跃采样的独立仿真时间轴必须锚定可见');
+
+// 4. 毫秒时间格式化精确包含 .mmm
+const formatted = internals.formatFullMsTime(1796603878123);
+assert.ok(formatted.endsWith('.123'), '必须包含毫秒位: ' + formatted);
+
+// 5. 校验 table-reconcile.js 毫秒解析与格式化
+const trSandbox = { window: {}, Date, Number, String, Math, console };
+vm.runInNewContext(fs.readFileSync(path.join(root, 'core/web_static/table-reconcile.js'), 'utf8'), trSandbox);
+const tr = trSandbox.window.scadaTableReconcile;
+assert.ok(tr.formatFullTime(1796603878045).endsWith('.045'));
+assert.strictEqual(tr.parseTimestampMs(5000, true), 5000);
+"""
+        proc = subprocess.run(
+            [node, "-e", script, str(repo_root)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"前端时间轴与毫秒格式化校验失败:\n{proc.stderr}\n{proc.stdout}")
 
 
 if __name__ == "__main__":

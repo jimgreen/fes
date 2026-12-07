@@ -125,29 +125,35 @@
     cache.rows = rows.slice();
   }
 
-  /** 将时间戳/日期字符串解析为毫秒时间戳。 */
-  function parseTimestampMs(raw) {
+  /** 将时间戳/日期字符串解析为毫秒时间戳；assumeMs=true 时任意正整数直接按毫秒处理。 */
+  function parseTimestampMs(raw, assumeMs = false) {
     if (raw === null || raw === undefined || raw === "" || raw === 0 || raw === "0") return 0;
     if (typeof raw === "number" && Number.isFinite(raw)) {
       if (raw <= 0) return 0;
-      return raw < 1e11 ? raw * 1000 : raw;
+      return (!assumeMs && raw < 1e11) ? raw * 1000 : raw;
     }
     const text = String(raw).trim();
     if (!text) return 0;
-    if (/^\d{10,13}$/.test(text)) {
+    if (/^\d+$/.test(text)) {
       const num = Number(text);
-      return text.length <= 10 ? num * 1000 : num;
+      if (!Number.isFinite(num) || num <= 0) return 0;
+      if (assumeMs) return num;
+      if (text.length >= 10 && text.length <= 13) return text.length <= 10 ? num * 1000 : num;
+      return num;
     }
     const parsed = Date.parse(text.replace(" ", "T"));
     return Number.isNaN(parsed) ? 0 : parsed;
   }
 
   function formatFullTime(ms) {
-    if (!ms) return "—";
-    const d = new Date(ms);
+    if (ms === null || ms === undefined || ms === "" || ms === 0 || ms === "0") return "—";
+    const parsed = parseTimestampMs(ms, true);
+    if (!parsed) return "—";
+    const d = new Date(parsed);
     if (Number.isNaN(d.valueOf())) return "—";
     const p = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
+      `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
   }
 
   /**

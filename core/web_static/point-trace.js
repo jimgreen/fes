@@ -64,16 +64,17 @@
 
   function fmtTime(t) {
     if (t === null || t === undefined || t === '' || t === 0 || t === '0') return '—';
-    const raw = String(t).trim();
-    if (/^\d{10,13}$/.test(raw)) {
-      const ms = raw.length <= 10 ? Number(raw) * 1000 : Number(raw);
-      const d = new Date(ms);
+    const num = Number(t);
+    if (Number.isFinite(num) && num > 0) {
+      const d = new Date(num);
       if (!Number.isNaN(d.valueOf())) {
         const p = (n) => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
+          `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
       }
     }
-    return raw.length > 19 ? raw.slice(0, 19) : raw;
+    const raw = String(t).trim();
+    return raw.length > 23 ? raw.slice(0, 23) : raw;
   }
 
   function isValueDiff(srcVal, fwdVal) {
@@ -178,8 +179,8 @@
         ? tr.decodePointStatus(item.src_status)
         : { label: item.src_status === 0 ? '正常' : (item.src_status == null ? '—' : `状态 ${item.src_status}`), level: item.src_status === 0 ? 'ok' : 'warn', detail: '' };
       const srcStatusBadge = `<span class="scada-badge scada-badge-${stInfo.level}" title="${esc(stInfo.detail)}">${esc(stInfo.label)}</span>`;
-      const srcRel = tr?.formatRelativeTime ? tr.formatRelativeTime(item.src_refresh_time, 60) : { text: fmtTime(item.src_refresh_time), full: fmtTime(item.src_refresh_time), stale: false };
-      const fwdRel = tr?.formatRelativeTime ? tr.formatRelativeTime(item.forward_time, 60) : { text: fmtTime(item.forward_time), full: fmtTime(item.forward_time), stale: false };
+      const srcTimeText = fmtTime(item.src_refresh_time);
+      const fwdTimeText = fmtTime(item.forward_time);
 
       const fwdChanCell = hasFwd
         ? `<span>通道 ${esc(item.fwd_channel_id)}${item.fwd_channel_name ? ' · ' + esc(item.fwd_channel_name) : ''}</span>`
@@ -193,7 +194,7 @@
       const fwdValCell = hasFwd
         ? `<span class="pt-main-val">${esc(fmtVal(item.fwd_value))}</span>`
           + (diff ? ' <span class="pt-badge warn" title="采集值与转发值不一致">偏差</span>' : '')
-          + `<span class="pt-sub${fwdRel.stale ? ' scada-stale' : ''}" title="${esc(fwdRel.full)}">${esc(fwdRel.text)}</span>`
+          + `<span class="pt-sub" title="${esc(fwdTimeText)}">${esc(fwdTimeText)}</span>`
         : '<span class="muted">—</span>';
 
       const actions = [];
@@ -211,7 +212,7 @@
         <td><span>RTU ${esc(item.rtu_id)}${item.rtu_name ? ' · ' + esc(item.rtu_name) : ''}</span><span class="pt-sub">通道 ${esc(item.src_channel_id ?? '—')} · ${esc(item.src_protocol || '—')}</span></td>
         <td><span class="pt-main-val">#${esc(item.pnt_no)}</span> ${esc(item.pnt_name || '—')}</td>
         <td class="col-num scada-num" data-watch-val="${esc(item.src_value ?? '')}">${srcValCell}</td>
-        <td data-watch-val="${esc(item.src_status ?? '')}">${srcStatusBadge}<span class="pt-sub${srcRel.stale ? ' scada-stale' : ''}" title="${esc(srcRel.full)}">${esc(srcRel.text)}${srcRel.stale ? ' · 陈旧' : ''}</span></td>
+        <td data-watch-val="${esc(item.src_status ?? '')}">${srcStatusBadge}<span class="pt-sub" title="${esc(srcTimeText)}">${esc(srcTimeText)}</span></td>
         <td>${fwdChanCell}</td>
         <td>${fwdAddrCell}</td>
         <td class="col-num scada-num" data-watch-val="${esc(item.fwd_value ?? '')}">${fwdValCell}</td>

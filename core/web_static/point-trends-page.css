@@ -69,6 +69,8 @@ body[data-point-trends]:not(.workbench) > main {
 .trend-list-table td:has(> .trend-cell-select) {
   padding: 0 !important;
 }
+.workbench .trend-cell-input,
+.workbench .trend-cell-select,
 .trend-cell-input,
 .trend-cell-select {
   box-sizing: border-box;
@@ -78,10 +80,14 @@ body[data-point-trends]:not(.workbench) > main {
   border-radius: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
-  color: var(--text-primary, #164a55);
+  color: var(--text-primary, #164a55) !important;
   padding: 4px 8px;
   font: inherit;
   transition: background 120ms ease, box-shadow 120ms ease;
+}
+.trend-cell-select option {
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #164a55);
 }
 .trend-cell-input { font-variant-numeric: tabular-nums; text-align: right; }
 .trend-cell-select { min-width: 6.8em; cursor: pointer; }
@@ -117,6 +123,7 @@ body[data-point-trends]:not(.workbench) > main {
   padding: 6px 10px;
   border-bottom: var(--border, 1px solid #e4edf2);
   text-align: start;
+  vertical-align: middle;
   white-space: nowrap;
 }
 .trend-list-table th { position: sticky; top: 0; z-index: 1; color: var(--text-secondary, #355665); background: var(--bg-subtle, #f2f7f9); }

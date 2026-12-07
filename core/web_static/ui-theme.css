@@ -1740,6 +1740,13 @@ textarea:focus {
   outline: none !important;
 }
 
+.workbench .trend-cell-input,
+.workbench .trend-cell-select,
+.trend-cell-input,
+.trend-cell-select {
+  color: var(--text-primary) !important;
+}
+
 input:disabled,
 select:disabled,
 textarea:disabled,
