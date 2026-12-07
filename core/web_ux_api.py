@@ -1509,13 +1509,30 @@ def read_dashboard_all(handler, store, component: str) -> dict:
 
 def workbench_links_payload(handler, component: str) -> dict:
     """返回 C/S/T 三端服务快捷跳转配置及当前安全权限态。"""
+    from urllib.parse import urlsplit
     import config as project_config
 
     default_host = project_config.get_host()
     host = default_host
-    raw_host = handler.headers.get("Host") if handler.headers else ""
+    raw_host = handler.headers.get("Host") if handler and handler.headers else ""
     if raw_host:
-        host = raw_host.split(":", 1)[0] or default_host
+        parsed_host = urlsplit("//" + raw_host).hostname
+        if parsed_host:
+            host = parsed_host
+    if host in {"0.0.0.0", "::", ""}:
+        host = "127.0.0.1"
+    host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+    forwarded_proto = (
+        (handler.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if handler and handler.headers
+        else ""
+    )
+    if forwarded_proto in {"http", "https"}:
+        scheme = forwarded_proto
+    else:
+        scheme = "https" if getattr(getattr(handler, "server", None), "tls_enabled", False) else "http"
+
     default_ports = {
         "c": str(project_config.get_port("scdfe_c")),
         "s": str(project_config.get_port("scdfe_s")),
@@ -1528,7 +1545,7 @@ def workbench_links_payload(handler, component: str) -> dict:
             url = env_url.rstrip("/")
         else:
             port = os.environ.get(f"SCADA_WEB_{key.upper()}_PORT", "").strip() or default_ports[key]
-            url = f"http://{host}:{port}"
+            url = f"{scheme}://{host_part}:{port}"
         links[key] = {"key": key, "label": label, "url": url, "active": key == component}
     return {
         "component": component,

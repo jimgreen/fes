@@ -131,6 +131,35 @@ class WebTlsTests(unittest.TestCase):
             self.assertFalse(wrap_http_server_tls(srv))
             self.assertFalse(srv.tls_enabled)
 
+    def test_workbench_links_follow_tls_and_forwarded_proto(self):
+        from email.message import Message
+        from types import SimpleNamespace
+        from core.web_ux_api import workbench_links_payload
+
+        def make_handler(*, tls_enabled=False, host="198.120.0.200:8878", forwarded_proto=None):
+            headers = Message()
+            headers["Host"] = host
+            if forwarded_proto:
+                headers["X-Forwarded-Proto"] = forwarded_proto
+            return SimpleNamespace(
+                server=SimpleNamespace(tls_enabled=tls_enabled),
+                headers=headers,
+            )
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for k in ("SCADA_WEB_C_URL", "SCADA_WEB_S_URL", "SCADA_WEB_T_URL"):
+                os.environ.pop(k, None)
+            https_links = workbench_links_payload(make_handler(tls_enabled=True), "s")["links"]
+            self.assertTrue(all(item["url"].startswith("https://198.120.0.200:") for item in https_links))
+
+            http_links = workbench_links_payload(make_handler(tls_enabled=False), "s")["links"]
+            self.assertTrue(all(item["url"].startswith("http://198.120.0.200:") for item in http_links))
+
+            proxied = workbench_links_payload(
+                make_handler(tls_enabled=False, host="[::1]:8878", forwarded_proto="https"), "s"
+            )["links"]
+            self.assertTrue(all(item["url"].startswith("https://[::1]:") for item in proxied))
+
 
 if __name__ == "__main__":
     unittest.main()
