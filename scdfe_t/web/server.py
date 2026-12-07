@@ -28,6 +28,7 @@ from core.web_database import (
     selection_file,
 )
 import config as project_config
+from core.web_tls import add_tls_arguments, wrap_http_server_tls
 from core.workspace_paths import add_workspace_arguments, default_database_path
 from core import operation_audit as audit
 from core.web_http import (
@@ -358,11 +359,17 @@ def _resolve_bind_port(port, service: str = "scdfe_t") -> int:
     return project_config.get_port(service, override=port)
 
 
-def make_server(host=None, port=None, *, db_path=None, schema_dir=SCHEMA_DIR, selection_path=None, workspace_root=None):
+def make_server(host=None, port=None, *, db_path=None, schema_dir=SCHEMA_DIR, selection_path=None, workspace_root=None, ssl_cert=None, ssl_key=None):
     resolved_host = project_config.get_host(host)
     resolved_port = _resolve_bind_port(port, "scdfe_t")
     resolved_db = default_database_path("t", workspace_root=workspace_root) if db_path is None else db_path
-    return TransHTTPServer((resolved_host, resolved_port), db_path=resolved_db, schema_dir=schema_dir, selection_path=selection_path, workspace_root=workspace_root)
+    httpd = TransHTTPServer((resolved_host, resolved_port), db_path=resolved_db, schema_dir=schema_dir, selection_path=selection_path, workspace_root=workspace_root)
+    try:
+        wrap_http_server_tls(httpd, ssl_cert, ssl_key)
+    except Exception:
+        httpd.server_close()
+        raise
+    return httpd
 
 
 def main(argv=None):
@@ -372,14 +379,16 @@ def main(argv=None):
     parser.add_argument("--db", type=Path, default=None, help="数据库路径（相对于工作区根目录）；省略时按三参数或Web选择定位")
     parser.add_argument("--schema-dir", type=Path, default=SCHEMA_DIR)
     add_workspace_arguments(parser)
+    add_tls_arguments(parser)
     args = parser.parse_args(argv)
     args.host = project_config.get_host(args.host)
     args.port = _resolve_bind_port(args.port, "scdfe_t")
     logging.basicConfig(level=logging.INFO)
     workspace_root, preference, database = resolve_web_database_args('t', args)
-    httpd = make_server(args.host, args.port, db_path=database, schema_dir=args.schema_dir, selection_path=preference, workspace_root=workspace_root)
+    httpd = make_server(args.host, args.port, db_path=database, schema_dir=args.schema_dir, selection_path=preference, workspace_root=workspace_root, ssl_cert=args.ssl_cert, ssl_key=args.ssl_key)
     bound_host, bound_port = httpd.server_address[:2]
-    print(f"scdfe_t WEB: http://{bound_host}:{bound_port}/", flush=True)
+    scheme = "https" if getattr(httpd, "tls_enabled", False) else "http"
+    print(f"scdfe_t WEB: {scheme}://{bound_host}:{bound_port}/", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
