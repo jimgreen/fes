@@ -1702,14 +1702,24 @@ class ScadaStore:
                                int(row.get('cmd_handle_time') or 0) + 1)
             keys = self._key_values(table, key)
             connection.execute(
-                f'UPDATE {quote_identifier(table)} SET value=?, cmd_time=?, status=0, '
-                '_version=_version+1 WHERE rtu_id=? AND pnt_no=?',
+                f'UPDATE {quote_identifier(table)} SET value=?, cmd_time=?, status=0 '
+                'WHERE rtu_id=? AND pnt_no=?',
                 (value, command_time, keys['rtu_id'], keys['pnt_no']),
             )
             item = self._read(connection, table, key)
             connection.commit()
             audit.change(table, key, row, item, command_time=command_time, command_state='已入库，等待通信进程处理')
         return item
+
+    _POINT_RUNTIME_ONLY_FIELDS = frozenset({
+        "raw_value", "raw_status", "raw_time", "value", "status",
+        "refresh_time", "refresh_time1", "refresh_time2", "refresh_time3",
+        "cmd_time", "cmd_handle_time", "cmd_check_id",
+    })
+    _CHANNEL_RUNTIME_ONLY_FIELDS = frozenset({
+        "status", "refresh_time", "process_status", "process_pid",
+        "process_start_time", "process_stop_time", "process_error", "process_exit_code",
+    })
 
     def _prepare_update(self, table, key, values):
         canonical, columns, primary_keys = self._table_parts(table)
@@ -1723,7 +1733,14 @@ class ScadaStore:
         predicate = " AND ".join(f"{quote_identifier(name)}=?" for name in primary_keys)
         params = [normalised[n] for n in normalised]
         params.extend(keys.values())
-        sql = f"UPDATE {quote_identifier(canonical)} SET {assignments}, _version=_version+1 WHERE {predicate}"
+        # 正常实时数据刷新（scdfe_s/scdfe_c 测点值与状态、通道运行态心跳）不递增配置乐观锁 _version
+        field_set = set(normalised)
+        runtime_only = (
+            (canonical in KIND_TABLES.values() and field_set.issubset(self._POINT_RUNTIME_ONLY_FIELDS))
+            or (canonical in {"fes_rtu_define", "fes_scdfe_t_define"} and field_set.issubset(self._CHANNEL_RUNTIME_ONLY_FIELDS))
+        )
+        version_clause = "" if runtime_only else ", _version=_version+1"
+        sql = f"UPDATE {quote_identifier(canonical)} SET {assignments}{version_clause} WHERE {predicate}"
         return canonical, key, normalised, sql, params
 
     @staticmethod
@@ -2433,47 +2450,69 @@ class ScadaStore:
             val_params = [normalised[col] for col in normalised]
             sql_base = f"UPDATE {quote_identifier(canonical)} SET {assignments}, _version=_version+1 WHERE rtu_id=? AND pnt_no=?"
             sql_ver = sql_base + " AND _version=?"
-            with self.connection() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                for rtu_id, pnt_no, version in parsed:
-                    if version is not None:
-                        rc = connection.execute(sql_ver, (*val_params, rtu_id, pnt_no, version)).rowcount
-                    else:
-                        rc = connection.execute(sql_base, (*val_params, rtu_id, pnt_no)).rowcount
-                    if rc > 0:
-                        succeeded += 1
-                    else:
-                        failed += 1
-                        if len(errors) < 50:
-                            errors.append({"rtu_id": rtu_id, "pnt_no": pnt_no, "reason": "记录不存在或版本已变更"})
-                connection.commit()
+            for attempt in range(8):
+                succeeded = 0
+                failed = 0
+                errors = []
+                try:
+                    with self.connection() as connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        for rtu_id, pnt_no, version in parsed:
+                            if version is not None:
+                                rc = connection.execute(sql_ver, (*val_params, rtu_id, pnt_no, version)).rowcount
+                            else:
+                                rc = connection.execute(sql_base, (*val_params, rtu_id, pnt_no)).rowcount
+                            if rc > 0:
+                                succeeded += 1
+                            else:
+                                failed += 1
+                                if len(errors) < 50:
+                                    errors.append({"rtu_id": rtu_id, "pnt_no": pnt_no, "reason": "记录不存在或版本已变更"})
+                        connection.commit()
+                    break
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if ("locked" not in msg and "busy" not in msg) or attempt == 7:
+                        raise ApiError(503, f"数据库写入繁忙，请稍后重试：{exc}") from exc
+                    time.sleep(0.05 * (attempt + 1))
             if succeeded:
                 audit.emit("数据库已提交", operation="四遥批量更新", table=canonical,
                            succeeded=succeeded, failed=failed, fields=sorted(normalised))
         else:
             sql_base = f"DELETE FROM {quote_identifier(canonical)} WHERE rtu_id=? AND pnt_no=?"
             sql_ver = sql_base + " AND _version=?"
-            with self.connection() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                for rtu_id, pnt_no, version in parsed:
-                    try:
-                        if version is not None:
-                            rc = connection.execute(sql_ver, (rtu_id, pnt_no, version)).rowcount
-                        else:
-                            rc = connection.execute(sql_base, (rtu_id, pnt_no)).rowcount
-                    except sqlite3.IntegrityError:
-                        rc = 0
-                        failed += 1
-                        if len(errors) < 50:
-                            errors.append({"rtu_id": rtu_id, "pnt_no": pnt_no, "reason": "记录仍被其他表引用"})
-                        continue
-                    if rc > 0:
-                        succeeded += 1
-                    else:
-                        failed += 1
-                        if len(errors) < 50:
-                            errors.append({"rtu_id": rtu_id, "pnt_no": pnt_no, "reason": "记录不存在或版本已变更"})
-                connection.commit()
+            for attempt in range(8):
+                succeeded = 0
+                failed = 0
+                errors = []
+                try:
+                    with self.connection() as connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        for rtu_id, pnt_no, version in parsed:
+                            try:
+                                if version is not None:
+                                    rc = connection.execute(sql_ver, (rtu_id, pnt_no, version)).rowcount
+                                else:
+                                    rc = connection.execute(sql_base, (rtu_id, pnt_no)).rowcount
+                            except sqlite3.IntegrityError:
+                                rc = 0
+                                failed += 1
+                                if len(errors) < 50:
+                                    errors.append({"rtu_id": rtu_id, "pnt_no": pnt_no, "reason": "记录仍被其他表引用"})
+                                continue
+                            if rc > 0:
+                                succeeded += 1
+                            else:
+                                failed += 1
+                                if len(errors) < 50:
+                                    errors.append({"rtu_id": rtu_id, "pnt_no": pnt_no, "reason": "记录不存在或版本已变更"})
+                        connection.commit()
+                    break
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if ("locked" not in msg and "busy" not in msg) or attempt == 7:
+                        raise ApiError(503, f"数据库写入繁忙，请稍后重试：{exc}") from exc
+                    time.sleep(0.05 * (attempt + 1))
             if succeeded:
                 audit.emit("数据库已提交", operation="四遥批量删除", table=canonical,
                            succeeded=succeeded, failed=failed)

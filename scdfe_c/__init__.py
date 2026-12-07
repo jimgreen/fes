@@ -177,6 +177,14 @@ def _worker_process_name(rtu_id: int, *, debug: bool = False) -> str:
 _RTU_RUNTIME_ONLY_FIELDS = frozenset({
     "status", "refresh_time", *(PROCESS_CONTROL_FIELDS - {"process_enable"}),
 })
+_POINT_TABLES = frozenset({
+    "fes_yc_define", "fes_yx_define", "fes_yt_define", "fes_yk_define",
+})
+_POINT_RUNTIME_ONLY_FIELDS = frozenset({
+    "raw_value", "raw_status", "raw_time", "value", "status",
+    "refresh_time", "refresh_time1", "refresh_time2", "refresh_time3",
+    "cmd_time", "cmd_handle_time", "cmd_check_id",
+})
 
 
 @lru_cache(maxsize=256)
@@ -194,11 +202,13 @@ def _batch_update_sql(table: str, value_names: tuple[str, ...],
     key_start = len(set(value_indexes)) + 1
     predicate = " AND ".join(f"{quote_identifier(name)}=?{index}"
                              for index, name in enumerate(key_names, key_start))
-    # 后台运行态心跳/状态写入 fes_rtu_define 不应递增 _version，避免与运维停用/编辑触发 409 冲突。
-    bump_version = not (
-        table == "fes_rtu_define" and set(value_names).issubset(_RTU_RUNTIME_ONLY_FIELDS)
+    # 后台实时采集/回执数据刷新与运行态心跳写入不应递增 _version，避免与运维编辑、批量修改或停用触发 409 冲突。
+    field_set = set(value_names)
+    runtime_only = (
+        (table == "fes_rtu_define" and field_set.issubset(_RTU_RUNTIME_ONLY_FIELDS))
+        or (table in _POINT_TABLES and field_set.issubset(_POINT_RUNTIME_ONLY_FIELDS))
     )
-    version_clause = ", _version=_version+1" if bump_version else ""
+    version_clause = "" if runtime_only else ", _version=_version+1"
     return (
         f"UPDATE {quote_identifier(table)} SET {assignments}{version_clause} "
         f"WHERE {predicate}"

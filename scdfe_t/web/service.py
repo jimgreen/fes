@@ -384,46 +384,57 @@ class TransStore:
             raise ApiError(409, "批量点映射包含重复的（类型，转发点号）", code="conflict")
         with self._control(cid):
             self.get_channel(cid)
-            with self.store.connection() as con:
-                con.execute("BEGIN IMMEDIATE")
-                next_by_kind = {
-                    row[0]: int(row[1] or 0) + 1
-                    for row in con.execute(
-                        f"SELECT kind, COALESCE(MAX(pnt_no),0) FROM {POINT_TABLE} "
-                        "WHERE channel_id=? GROUP BY kind",
-                        (cid,),
-                    )
-                }
-                used = set(explicit)
-                inserts = []
-                columns = self.store.schema(POINT_TABLE)["columns"]
-                for values in prepared:
-                    kind = values["kind"]
-                    if values.get("pnt_no") is None:
-                        next_no = next_by_kind.get(kind, 1)
-                        while (kind, next_no) in used:
-                            next_no += 1
-                        values["pnt_no"] = next_no
-                        used.add((kind, next_no))
-                        next_by_kind[kind] = next_no + 1
-                    normalised = self.store._normalise(POINT_TABLE, values)
-                    names = tuple(column["eng_name"] for column in columns if column["eng_name"] in normalised)
-                    inserts.append((names, [normalised[name] for name in names]))
+            rows: list[dict[str, Any]] = []
+            for attempt in range(8):
                 try:
-                    for names, adjacent in groupby(inserts, key=lambda item:item[0]):
-                        con.executemany(
-                            f"INSERT INTO {POINT_TABLE} ({', '.join(names)}) "
-                            f"VALUES ({', '.join('?' for _ in names)})",
-                            (values for _, values in adjacent),
-                        )
-                except sqlite3.IntegrityError as exc:
-                    con.rollback()
-                    raise ApiError(409, f"批量点映射存在主键或唯一约束冲突: {exc}", code="conflict") from exc
-                rows = [self._point_response(row) for row in self.store._read_many(con, [
-                    (POINT_TABLE, (cid, values["pnt_no"], values["kind"])) for values in prepared])]
-                con.commit()
-                audit.emit('数据库已提交', table=POINT_TABLE, channel_id=cid,
-                           operation='批量新增映射', count=len(rows), before=None, after=rows)
+                    with self.store.connection() as con:
+                        con.execute("BEGIN IMMEDIATE")
+                        next_by_kind = {
+                            row[0]: int(row[1] or 0) + 1
+                            for row in con.execute(
+                                f"SELECT kind, COALESCE(MAX(pnt_no),0) FROM {POINT_TABLE} "
+                                "WHERE channel_id=? GROUP BY kind",
+                                (cid,),
+                            )
+                        }
+                        used = set(explicit)
+                        inserts = []
+                        resolved_keys: list[tuple[str, tuple[int, int, str]]] = []
+                        columns = self.store.schema(POINT_TABLE)["columns"]
+                        for values in prepared:
+                            entry = dict(values)
+                            kind = entry["kind"]
+                            if entry.get("pnt_no") is None:
+                                next_no = next_by_kind.get(kind, 1)
+                                while (kind, next_no) in used:
+                                    next_no += 1
+                                entry["pnt_no"] = next_no
+                                used.add((kind, next_no))
+                                next_by_kind[kind] = next_no + 1
+                            normalised = self.store._normalise(POINT_TABLE, entry)
+                            names = tuple(column["eng_name"] for column in columns if column["eng_name"] in normalised)
+                            inserts.append((names, [normalised[name] for name in names]))
+                            resolved_keys.append((POINT_TABLE, (cid, entry["pnt_no"], kind)))
+                        try:
+                            for names, adjacent in groupby(inserts, key=lambda item: item[0]):
+                                con.executemany(
+                                    f"INSERT INTO {POINT_TABLE} ({', '.join(names)}) "
+                                    f"VALUES ({', '.join('?' for _ in names)})",
+                                    (values for _, values in adjacent),
+                                )
+                        except sqlite3.IntegrityError as exc:
+                            con.rollback()
+                            raise ApiError(409, f"批量点映射存在主键或唯一约束冲突: {exc}", code="conflict") from exc
+                        rows = [self._point_response(row) for row in self.store._read_many(con, resolved_keys)]
+                        con.commit()
+                    break
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if ("locked" not in msg and "busy" not in msg) or attempt == 7:
+                        raise ApiError(503, f"数据库写入繁忙，请稍后重试：{exc}") from exc
+                    time.sleep(0.05 * (attempt + 1))
+            audit.emit('数据库已提交', table=POINT_TABLE, channel_id=cid,
+                       operation='批量新增映射', count=len(rows), before=None, after=rows)
         return rows
 
     @staticmethod
@@ -740,7 +751,7 @@ class TransStore:
                 # The runtime may already have published RUNNING. Do not
                 # overwrite that state with the parent's launch metadata.
                 with self.store.connection() as con:
-                    con.execute(f"UPDATE {CHANNEL_TABLE} SET process_pid=?, _version=_version+1 "
+                    con.execute(f"UPDATE {CHANNEL_TABLE} SET process_pid=? "
                                 "WHERE channel_id=? AND process_status=1 AND process_pid=0 AND process_start_time=?",
                                 (process.pid, cid, started))
                     con.commit()

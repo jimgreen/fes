@@ -134,9 +134,12 @@ class DefinitionVersionTests(unittest.TestCase):
         self.assertEqual(updated["process_enable"], 0)
         self.assertEqual(updated["_version"], before + 1)
 
-        # 点表更新实时值仍保持 _version 递增契约
+        # 点表更新纯实时数据字段同样不递增 _version，避免实时采集期间与编辑/批量修改触发 409 冲突
         point_sql = _batch_update_sql("fes_yc_define", ("value", "status"), ("rtu_id", "pnt_no"), (0, 1))
-        self.assertIn("_version=_version+1", point_sql)
+        self.assertNotIn("_version", point_sql)
+        # 修改点表定义字段（如 raw_scale）仍正常递增 _version
+        point_def_sql = _batch_update_sql("fes_yc_define", ("raw_scale",), ("rtu_id", "pnt_no"), (0,))
+        self.assertIn("_version=_version+1", point_def_sql)
 
     def test_command_server_and_scdfe_t_runtime_updates_keep_version_and_normalize_samples(self):
         import math

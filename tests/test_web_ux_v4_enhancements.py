@@ -200,6 +200,39 @@ class WebUxV4EnhancementTests(unittest.TestCase):
         self.assertNotIn('selector: ".workbench-shell"', resizer_js)
         self.assertNotIn('selector: ".shell"', resizer_js)
 
+    def test_runtime_data_refresh_preserves_version_and_batch_selection_safety(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "runtime_ver.db"
+            with closing(ScadaStore(db)) as store:
+                store.create_row("fes_rtu_define", {"rtu_id": 1, "name": "R1", "channel_id": 1, "channel_type": "iec104"})
+                store.create_row("fes_yc_define", {"rtu_id": 1, "pnt_no": 1, "name": "电压", "raw_scale": 0.0, "raw_base": 0.0})
+                store.create_row("fes_yk_define", {"rtu_id": 1, "pnt_no": 1, "name": "断路器"})
+                before_yc = store.get_row("fes_yc_define", [1, 1])["_version"]
+                before_yk = store.get_row("fes_yk_define", [1, 1])["_version"]
+                before_rtu = store.get_row("fes_rtu_define", [1])["_version"]
+
+                # scdfe_s / scdfe_c 实时数据与运行状态刷新均不递增 _version
+                store.update_rows([
+                    ("fes_yc_define", [1, 1], {"raw_value": 228.5, "value": 0.0, "status": 0, "refresh_time": 1700000000000}),
+                    ("fes_rtu_define", [1], {"status": 1, "refresh_time": 1700000000000}),
+                ])
+                store.submit_command(1, "yk", 1, {"value": 1}, if_match=before_yk)
+                self.assertEqual(store.get_row("fes_yc_define", [1, 1])["_version"], before_yc)
+                self.assertEqual(store.get_row("fes_yk_define", [1, 1])["_version"], before_yk)
+                self.assertEqual(store.get_row("fes_rtu_define", [1])["_version"], before_rtu)
+
+                # 随后凭原有版本编辑与批量改参数均正常成功并递增 _version
+                updated = store.update_row("fes_yc_define", [1, 1], {"raw_scale": 1.0}, if_match=before_yc)
+                self.assertEqual(updated["_version"], before_yc + 1)
+                batch_res = store.batch_points("yc", "update", [{"rtu_id": 1, "pnt_no": 1}], {"raw_scale": 2.0})
+                self.assertEqual(batch_res["succeeded"], 1)
+                self.assertEqual(store.get_row("fes_yc_define", [1, 1])["_version"], before_yc + 2)
+
+        # 前端批量更新与翻页清理勾选，避免跨页残留导致提交静默无响应
+        c_app = (ROOT / "scdfe_c" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("当前页无已选测点，请关闭弹窗后重新勾选", c_app)
+        self.assertIn("items: targets.map((r) => ({ rtu_id: r.rtu_id, pnt_no: r.pnt_no }))", c_app)
+
 
 if __name__ == "__main__":
     unittest.main()

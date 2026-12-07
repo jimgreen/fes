@@ -81,7 +81,7 @@ def claim(store,rtu,kind,no,stamp,value):
         if not updated and trace[1] in {'protocol_confirmed','driver_completed','failed'} and trace[2]:
             # Recover a lost queued status write from the durable result, without
             # repeating device I/O or acknowledging a subsequently queued command.
-            con.execute(f'''UPDATE fes_{kind}_define SET status=?,cmd_handle_time=?,refresh_time=?,_version=_version+1
+            con.execute(f'''UPDATE fes_{kind}_define SET status=?,cmd_handle_time=?,refresh_time=?
                         WHERE rtu_id=? AND pnt_no=? AND cmd_time=? AND COALESCE(cmd_handle_time,0)<?''',
                         (3 if trace[1]=='failed' else 1,max(trace[2],stamp),trace[2],rtu,no,stamp,stamp))
         con.commit()
@@ -141,7 +141,7 @@ def resolve_uncertain(store,ident,body):
         # The old token must still occupy the point. Never acknowledge a newer
         # command, never mark execution successful, and keep the protocol phase.
         changed=con.execute(f'''UPDATE fes_{kind}_define SET cmd_handle_time=cmd_time,
-            status=3,_version=_version+1 WHERE rtu_id=? AND pnt_no=? AND cmd_time=?
+            status=3 WHERE rtu_id=? AND pnt_no=? AND cmd_time=?
             AND COALESCE(cmd_handle_time,0)<cmd_time''',(row['rtu_id'],row['pnt_no'],row['cmd_time'])).rowcount
         if changed!=1:raise ValueError('点命令槽位已变化或已处理，不能结案')
         con.execute('''UPDATE _scada_command_trace SET resolution_time=?,resolution_actor=?,resolution_note=?,

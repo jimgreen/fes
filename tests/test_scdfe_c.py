@@ -423,7 +423,7 @@ class ScdfeCTest(unittest.TestCase):
         self.assertTrue(runtime._flush_batch(self.store, worker.logger, messages, queue))
         yc = self.store.get_row("fes_yc_define", [7, 1])
         self.assertEqual((yc["value"], yc["status"], yc["refresh_time"], yc["_version"]),
-                         (12.0, 3, 123, 2))
+                         (12.0, 3, 123, 1))
         self.assertEqual(self.store.get_row("fes_yx_define", [7, 1])["value"], 1)
         self.assertEqual(queue.acknowledged, 1)
 
@@ -494,7 +494,7 @@ class ScdfeCTest(unittest.TestCase):
         self.assertIs(worker._read_connection(), connection)
         self.assertFalse(connection.in_transaction)
         yc = self.store.get_row("fes_yc_define", [7, 1])
-        self.assertEqual((yc["value"], yc["status"], yc["_version"]), (13.5, 4, 3))
+        self.assertEqual((yc["value"], yc["status"], yc["_version"]), (13.5, 4, 1))
         rtu = self.store.get_row("fes_rtu_define", [7])
         self.assertEqual((rtu["status"], rtu["process_status"], rtu["process_heartbeat_time"]),
                          (1, 2, 123))
@@ -622,7 +622,7 @@ class ScdfeCTest(unittest.TestCase):
                 # advances refresh_time even when a stale sample timestamp is
                 # supplied by an adapter or test fixture.
                 self.assertGreaterEqual(row["refresh_time"], 321)
-                self.assertEqual(row["_version"], before + 1)
+                self.assertEqual(row["_version"], before)
 
     def test_full_queue_leaves_changed_and_heartbeat_points_eligible_for_retry(self):
         queue = CaptureWriterQueue()

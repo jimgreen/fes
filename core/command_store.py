@@ -68,7 +68,7 @@ def _submit_commands(connection, commands, *, timings=None):
                 prepared.append((kind,rtu_id,point_no,value,stamp))
         with phase(timings,'apply_ms'):
             for kind in ('yk','yt'):
-                connection.executemany(f'UPDATE fes_{kind}_define SET value=?,cmd_time=?,status=0,_version=_version+1 WHERE rtu_id=? AND pnt_no=?',
+                connection.executemany(f'UPDATE fes_{kind}_define SET value=?,cmd_time=?,status=0 WHERE rtu_id=? AND pnt_no=?',
                     [(value,stamp,rid,no) for k,rid,no,value,stamp in prepared if k==kind])
             # Re-read inside the same transaction so trigger-updated fields and
             # the historical full-row response contract remain exact.

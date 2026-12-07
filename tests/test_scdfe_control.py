@@ -274,7 +274,7 @@ class ScdfeControlTests(unittest.TestCase):
             row = store.get_row("fes_yc_define", [7, 1])
             self.assertEqual(row["value"], 222.5)
             self.assertEqual(row["refresh_time"], 124)
-            self.assertEqual(row["_version"], 2)
+            self.assertEqual(row["_version"], 1)
             self.assertEqual(queue.acknowledged, 1)
             self.assertEqual(connection.execute("SELECT 1").fetchone()[0], 1)
             connection.close()
@@ -302,17 +302,17 @@ class ScdfeControlTests(unittest.TestCase):
             messages = [
                 {"op": "batch", "_preserve_versions": True, "groups": [{
                     "table": "fes_yc_define", "key_names": ("pnt_no", "rtu_id"),
-                    "value_names": ("value",), "rows": [(221.5, 1, 7)],
+                    "value_names": ("raw_scale",), "rows": [(1.5, 1, 7)],
                 }]},
                 {"op": "batch", "_preserve_versions": True, "groups": [{
                     "table": "fes_yc_define", "key_names": ("pnt_no", "rtu_id"),
-                    "value_names": ("refresh_time",), "rows": [(124, 1, 7)],
+                    "value_names": ("raw_base",), "rows": [(2.5, 1, 7)],
                 }]},
             ]
             self.assertTrue(_flush_batch(store, logger, messages, queue, connection))
             row = store.get_row("fes_yc_define", [7, 1])
-            self.assertEqual((row["value"], row["refresh_time"], row["_version"]),
-                             (221.5, 124, 3))
+            self.assertEqual((row["raw_scale"], row["raw_base"], row["_version"]),
+                             (1.5, 2.5, 3))
             self.assertEqual(queue.acknowledged, 2)
             connection.close()
 
@@ -381,7 +381,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
         self.assertTrue(_flush_batch(self.store, self.logger, [{"op": "batch", "groups": [group]}],
                                      self, self.connection))
         row = self.store.get_row("fes_yc_define", [7, 1])
-        self.assertEqual((row["value"], row["_version"]), (12.5, 2))
+        self.assertEqual((row["value"], row["_version"]), (12.5, 1))
 
     def test_stop_is_acknowledged_even_when_error_log_cannot_be_written(self):
         messages = iter([self.update(value=10), self.update("fes_yx_define", missing_column=1),
@@ -419,11 +419,11 @@ class BatchWriterTransactionTests(unittest.TestCase):
         self.assertEqual(messages, original)
         row = self.store.get_row("fes_yc_define", [7, 1])
         self.assertEqual((row["value"], row["status"], row["refresh_time"], row["_version"]),
-                         (12.5, 3, 124, 2))
+                         (12.5, 3, 124, 1))
         row = self.store.get_row("fes_yc_define", [8, 1])
-        self.assertEqual((row["value"], row["status"], row["_version"]), (80.0, 4, 2))
+        self.assertEqual((row["value"], row["status"], row["_version"]), (80.0, 4, 1))
         row = self.store.get_row("fes_yx_define", [7, 1])
-        self.assertEqual((row["value"], row["status"], row["_version"]), (1, 2, 2))
+        self.assertEqual((row["value"], row["status"], row["_version"]), (1, 2, 1))
         self.assertEqual(self.store.get_row("fes_yx_define", [8, 1])["_version"], 1)
         self.assertEqual(self.acknowledged, len(messages))
 
@@ -432,7 +432,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
         self.assertTrue(_flush_batch(self.store, self.logger, messages, self, self.connection))
         for rtu_id, value, status in ((7, 7.5, 3), (8, 8.5, 4)):
             row = self.store.get_row("fes_yc_define", [rtu_id, 1])
-            self.assertEqual((row["value"], row["status"], row["_version"]), (value, status, 2))
+            self.assertEqual((row["value"], row["status"], row["_version"]), (value, status, 1))
 
     def test_invalid_message_rejects_entire_batch_and_acknowledges_queue(self):
         bad_messages = [
@@ -481,9 +481,9 @@ class BatchWriterTransactionTests(unittest.TestCase):
 
         connection = BusyOnce()
         with patch("scdfe_c.time.sleep"):
-            self.assertTrue(_flush_batch(self.store, self.logger, [self.update(value=25)], self, connection))
+            self.assertTrue(_flush_batch(self.store, self.logger, [self.update(raw_scale=2.5)], self, connection))
         row = self.store.get_row("fes_yc_define", [7, 1])
-        self.assertEqual((row["value"], row["_version"]), (25, 2))
+        self.assertEqual((row["raw_scale"], row["_version"]), (2.5, 2))
         self.assertEqual(connection.commits, 2)
         self.assertEqual(self.acknowledged, 1)
 
@@ -526,7 +526,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
         self.assertEqual(messages, original)
         row = self.store.get_row("fes_yc_define", [7, 1])
         self.assertEqual((row["value"], row["status"], row["refresh_time"], row["_version"]),
-                         (13.0, 2, 123, 2))
+                         (13.0, 2, 123, 1))
         self.assertEqual(self.store.get_row("fes_yc_define", [8, 1])["value"], 80.0)
         self.assertEqual(self.acknowledged, 3)
 
@@ -546,9 +546,9 @@ class BatchWriterTransactionTests(unittest.TestCase):
         self.assertEqual(messages, original)
         row = self.store.get_row("fes_yc_define", [7, 1])
         self.assertEqual((row["value"], row["status"], row["refresh_time"], row["_version"]),
-                         (13.0, 3, 123, 2))
+                         (13.0, 3, 123, 1))
         row = self.store.get_row("fes_yc_define", [8, 1])
-        self.assertEqual((row["value"], row["status"], row["_version"]), (80.0, 4, 2))
+        self.assertEqual((row["value"], row["status"], row["_version"]), (80.0, 4, 1))
         self.assertEqual(self.acknowledged, 1)
 
     def test_single_message_duplicate_across_groups_retains_previous_fields(self):
@@ -562,7 +562,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
                                      self, self.connection))
         row = self.store.get_row("fes_yc_define", [7, 1])
         self.assertEqual((row["value"], row["status"], row["refresh_time"], row["_version"]),
-                         (7.5, 3, 123, 2))
+                         (7.5, 3, 123, 1))
         self.assertEqual(self.acknowledged, 1)
 
     def test_single_unique_message_combines_shapes_without_mixing_tables_or_stations(self):
@@ -580,9 +580,9 @@ class BatchWriterTransactionTests(unittest.TestCase):
         self.assertEqual(messages, original)
         for rtu_id, value, status in ((7, 7.5, 2), (8, 8.5, 3)):
             row = self.store.get_row("fes_yc_define", [rtu_id, 1])
-            self.assertEqual((row["value"], row["status"], row["_version"]), (value, status, 2))
+            self.assertEqual((row["value"], row["status"], row["_version"]), (value, status, 1))
         row = self.store.get_row("fes_yx_define", [7, 1])
-        self.assertEqual((row["value"], row["_version"]), (1, 2))
+        self.assertEqual((row["value"], row["_version"]), (1, 1))
         self.assertEqual(self.store.get_row("fes_yx_define", [8, 1])["_version"], 1)
         self.assertEqual(self.acknowledged, 1)
 
@@ -606,7 +606,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
                     self.assertTrue(_flush_batch(self.store, self.logger, messages, self, self.connection))
                     row = self.store.get_row("fes_yc_define", [7, 1])
                     self.assertEqual((row["value"], row["status"], row["refresh_time"], row["_version"]),
-                                     (7.5, 3, 123, version + 1))
+                                     (7.5, 3, 123, version))
                     self.assertEqual(self.acknowledged, len(messages))
                     self.assertEqual(messages, original)
 
@@ -626,7 +626,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
         original = deepcopy(messages)
         self.assertTrue(_flush_batch(self.store, self.logger, messages, self, self.connection))
         row = self.store.get_row("fes_yc_define", [7, 1])
-        self.assertEqual((row["value"], row["_version"]), (7.5, 2))
+        self.assertEqual((row["value"], row["_version"]), (7.5, 1))
         self.assertEqual(messages, original)
 
     def test_shared_parameters_bind_reordered_slots_and_keys(self):
@@ -640,7 +640,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
         for rtu_id, value, status, stamp in ((7, 7.5, 3, 123), (8, 8.5, 4, 124)):
             row = self.store.get_row("fes_yc_define", [rtu_id, 1])
             self.assertEqual((row["value"], row["raw_status"], row["status"],
-                              row["refresh_time"], row["_version"]), (value, status, status, stamp, 2))
+                              row["refresh_time"], row["_version"]), (value, status, status, stamp, 1))
         self.assertEqual(messages, original)
 
     def test_shared_parameters_merge_partial_overrides_without_changing_other_columns(self):
@@ -657,7 +657,7 @@ class BatchWriterTransactionTests(unittest.TestCase):
         row = self.store.get_row("fes_yc_define", [7, 1])
         self.assertEqual((row["raw_value"], row["value"], row["status"],
                           row["raw_status"], row["raw_time"], row["refresh_time"], row["_version"]),
-                         (7.5, 8.5, 4, 3, 123, 123, 2))
+                         (7.5, 8.5, 4, 3, 123, 123, 1))
         self.assertEqual(messages, original)
         self.assertEqual(self.acknowledged, 3)
 

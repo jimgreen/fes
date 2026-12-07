@@ -1233,6 +1233,7 @@ $("#table-head").onclick = (event) => {
   state.order = state.sort === button.dataset.sort && state.order === "asc" ? "desc" : "asc";
   state.sort = button.dataset.sort;
   state.offset = 0;
+  selectedRowKeys.clear();
   loadRows();
 };
 const rowActions = {
@@ -3341,6 +3342,7 @@ $("#parameter-channel-filter").onchange = (event) => {
 $("#search").oninput = () => {
   ++state.request;
   state.offset = 0;
+  selectedRowKeys.clear();
   searchRows();
 };
 $("#rtu-filter").onchange = (event) => {
@@ -3349,6 +3351,7 @@ $("#rtu-filter").onchange = (event) => {
     window.scadaFocusContext.set({ rtu_id: state.rtu || null });
   }
   state.offset = 0;
+  selectedRowKeys.clear();
   for (const saved of Object.values(state.listStates)) saved.offset = 0;
   ++state.request;
   if (tableGroup(state.resource) === "helpers" && !availableGroupTables("helpers").includes(state.resource)) {
@@ -3367,6 +3370,7 @@ $("#clear-filters").onclick = () => {
   }
   $("#search").value = "";
   state.offset = 0;
+  selectedRowKeys.clear();
   loadRows();
 };
 for (const view of ["common", "live", "all"])
@@ -3378,14 +3382,17 @@ for (const view of ["common", "live", "all"])
 $("#page-size").onchange = () => {
   state.limit = Number($("#page-size").value);
   state.offset = 0;
+  selectedRowKeys.clear();
   loadRows();
 };
 $("#prev").onclick = () => {
   state.offset = Math.max(0, state.offset - state.limit);
+  selectedRowKeys.clear();
   loadRows();
 };
 $("#next").onclick = () => {
   state.offset += state.limit;
+  selectedRowKeys.clear();
   loadRows();
 };
 $("#show-schema").onclick = () => {
@@ -3635,7 +3642,12 @@ $("#batch-delete-rows")?.addEventListener("click", async () => {
   const ctx = context();
   const schema = ctx.schema;
   const targets = state.items.filter((item) => selectedRowKeys.has(keyOf(item, schema)));
-  if (!targets.length) return;
+  if (!targets.length) {
+    selectedRowKeys.clear();
+    updateBatchOpsBar();
+    toast("当前页无可删除的已选记录，请重新勾选", true);
+    return;
+  }
   const ok = await window.scadaConfirm(
     `确认批量删除已勾选的 ${targets.length} 条 ${schema.head.chn_name} 记录？该操作不可恢复。`,
     { title: "批量删除确认", confirmText: "确认删除", danger: true },
@@ -3646,11 +3658,15 @@ $("#batch-delete-rows")?.addEventListener("click", async () => {
       method: "POST",
       body: JSON.stringify({
         action: "delete",
-        items: targets.map((r) => ({ rtu_id: r.rtu_id, pnt_no: r.pnt_no, _version: r._version })),
+        // 批量删除不附带运行态高频自增的 _version，避免实时采集期间全部报版本冲突
+        items: targets.map((r) => ({ rtu_id: r.rtu_id, pnt_no: r.pnt_no })),
       }),
     });
     selectedRowKeys.clear();
-    toast(res.failed ? `批量删除完成：成功 ${res.succeeded} 条，失败 ${res.failed} 条` : `已单事务批量删除 ${res.succeeded} 条记录`, res.failed > 0);
+    updateBatchOpsBar();
+    const firstReason = res.errors?.[0]?.reason;
+    const failNote = firstReason ? `（${firstReason}）` : "";
+    toast(res.failed ? `批量删除完成：成功 ${res.succeeded} 条，失败 ${res.failed} 条${failNote}` : `已单事务批量删除 ${res.succeeded} 条记录`, res.failed > 0);
   } catch (err) {
     toast(err.message, true);
   }
@@ -3660,9 +3676,17 @@ $("#batch-delete-rows")?.addEventListener("click", async () => {
 
 $("#batch-edit-scale")?.addEventListener("click", () => {
   if (state.resource !== "yc" || !selectedRowKeys.size) return;
+  const schema = schemaFor();
+  const targets = state.items.filter((item) => selectedRowKeys.has(keyOf(item, schema)));
+  if (!targets.length) {
+    selectedRowKeys.clear();
+    updateBatchOpsBar();
+    toast("当前页无已选测点，请重新勾选", true);
+    return;
+  }
   const dialog = $("#batch-scale-dialog");
   if (!dialog) return;
-  $("#batch-scale-meta").textContent = `当前已选 ${selectedRowKeys.size} 条遥测定义（仅更新填写的字段）`;
+  $("#batch-scale-meta").textContent = `当前已选 ${targets.length} 条遥测定义（仅更新填写的字段）`;
   $("#batch-raw-scale").value = "";
   $("#batch-raw-base").value = "";
   $("#batch-value-zone").value = "";
@@ -3687,7 +3711,12 @@ $("#batch-scale-form")?.addEventListener("submit", async (event) => {
   const ctx = context();
   const schema = ctx.schema;
   const targets = state.items.filter((item) => selectedRowKeys.has(keyOf(item, schema)));
-  if (!targets.length) return;
+  if (!targets.length) {
+    selectedRowKeys.clear();
+    updateBatchOpsBar();
+    $("#batch-scale-error").textContent = "当前页无已选测点，请关闭弹窗后重新勾选";
+    return;
+  }
   const btn = $("#submit-batch-scale");
   btn.disabled = true;
   $("#batch-scale-error").textContent = "";
@@ -3696,12 +3725,17 @@ $("#batch-scale-form")?.addEventListener("submit", async (event) => {
       method: "POST",
       body: JSON.stringify({
         action: "update",
-        items: targets.map((r) => ({ rtu_id: r.rtu_id, pnt_no: r.pnt_no, _version: r._version })),
+        // 仅修改静态缩放/偏移/死区参数，不附带会被实时采集高频递增的 _version
+        items: targets.map((r) => ({ rtu_id: r.rtu_id, pnt_no: r.pnt_no })),
         values: body,
       }),
     });
+    selectedRowKeys.clear();
+    updateBatchOpsBar();
     $("#batch-scale-dialog")?.close();
-    toast(res.failed ? `批量更新完成：成功 ${res.succeeded} 条，失败 ${res.failed} 条` : `已单事务批量更新 ${res.succeeded} 条遥测参数`, res.failed > 0);
+    const firstReason = res.errors?.[0]?.reason;
+    const failNote = firstReason ? `（${firstReason}）` : "";
+    toast(res.failed ? `批量更新完成：成功 ${res.succeeded} 条，失败 ${res.failed} 条${failNote}` : `已单事务批量更新 ${res.succeeded} 条遥测参数`, res.failed > 0);
     await loadRows({ fresh: true });
   } catch (err) {
     $("#batch-scale-error").textContent = err.message;
