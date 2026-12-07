@@ -1784,6 +1784,26 @@
   }
 
   // ==================== Canvas 交互（十字准星 Tooltip & 点击穿透） ====================
+  function positionDashTip(tipEl, rect, px, py, html) {
+    if (!tipEl) return;
+    tipEl.innerHTML = html;
+    tipEl.hidden = false;
+    // 测量前先复位坐标并按容器宽约束最大宽度，避免旧定位造成排版挤压
+    tipEl.style.left = "0px";
+    tipEl.style.top = "0px";
+    tipEl.style.maxWidth = `${Math.max(160, Math.floor(rect.width - 16))}px`;
+    const tw = tipEl.offsetWidth || 140;
+    const th = tipEl.offsetHeight || 36;
+    let left = px + 12;
+    if (left + tw > rect.width - 8) left = px - tw - 12;
+    left = Math.max(8, Math.min(Math.max(8, rect.width - tw - 8), left));
+    let top = py - th - 10;
+    if (top < 6) top = py + 12;
+    top = Math.max(6, Math.min(Math.max(6, rect.height - th - 6), top));
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  }
+
   function bindCanvasInteractions() {
     const scopeCanvas = $("dash-scope-canvas");
     const scopeTip = $("dash-scope-tip");
@@ -1792,6 +1812,7 @@
       if (!hist.length || !scopeTip) return;
       const rect = scopeCanvas.getBoundingClientRect();
       const x = ev.clientX - rect.left;
+      const y = ev.clientY - rect.top;
       const padL = 48;
       const padR = 22;
       const ratio = Math.max(0, Math.min(1, (x - padL) / Math.max(1, rect.width - padL - padR)));
@@ -1802,12 +1823,13 @@
       }
       const h = hist[idx];
       const rows = (h.points || [])
-        .map((pt, i) => `R${esc(pt.rtu_id)}#${esc(pt.pnt_no)} ${esc(String(pt.name || "").slice(0, 10))}: <b>${esc(fmtMeasureVal(h.values[i]))}${pt.unit ? " " + esc(pt.unit) : ""}</b>`)
-        .join("<br>");
-      scopeTip.hidden = false;
-      scopeTip.innerHTML = `<strong>${esc(h.label)}</strong><br>${rows}`;
-      scopeTip.style.left = Math.min(rect.width - 170, Math.max(8, x + 10)) + "px";
-      scopeTip.style.top = Math.max(6, ev.clientY - rect.top - 54) + "px";
+        .map((pt, i) => {
+          const lbl = `R${pt.rtu_id}#${pt.pnt_no} ${String(pt.name || "")}`.trim();
+          const val = `${fmtMeasureVal(h.values[i])}${pt.unit ? " " + pt.unit : ""}`;
+          return `<div class="dash-tip-row"><span class="dash-tip-lbl">${esc(lbl)}</span><span class="dash-tip-val">${esc(val)}</span></div>`;
+        })
+        .join("");
+      positionDashTip(scopeTip, rect, x, y, `<div class="dash-tip-head">${esc(h.label)}</div>${rows}`);
     });
     scopeCanvas?.addEventListener("mouseleave", () => {
       state.scopeHoverIdx = -1;
@@ -1819,9 +1841,10 @@
     const trendTip = $("dash-trend-tip");
     trendCanvas?.addEventListener("mousemove", (ev) => {
       const pts = state.trendHistory;
-      if (!pts.length) return;
+      if (!pts.length || !trendTip) return;
       const rect = trendCanvas.getBoundingClientRect();
       const x = ev.clientX - rect.left;
+      const y = ev.clientY - rect.top;
       const padL = 36;
       const padR = 12;
       const ratio = Math.max(0, Math.min(1, (x - padL) / Math.max(1, rect.width - padL - padR)));
@@ -1831,10 +1854,11 @@
         drawTrendCanvas();
       }
       const p = pts[idx];
-      trendTip.hidden = false;
-      trendTip.innerHTML = `<strong>${esc(p.label)}</strong><br>RX ${p.rx}/s · TX ${p.tx}/s`;
-      trendTip.style.left = Math.min(rect.width - 135, Math.max(8, x + 10)) + "px";
-      trendTip.style.top = Math.max(6, ev.clientY - rect.top - 36) + "px";
+      const html =
+        `<div class="dash-tip-head">${esc(p.label)}</div>` +
+        `<div class="dash-tip-row"><span class="dash-tip-lbl">RX</span><span class="dash-tip-val">${esc(p.rx)}/s</span></div>` +
+        `<div class="dash-tip-row"><span class="dash-tip-lbl">TX</span><span class="dash-tip-val">${esc(p.tx)}/s</span></div>`;
+      positionDashTip(trendTip, rect, x, y, html);
     });
     trendCanvas?.addEventListener("mouseleave", () => {
       state.trendHoverIdx = -1;
@@ -1845,8 +1869,10 @@
     const barCanvas = $("dash-bar-canvas");
     const barTip = $("dash-bar-tip");
     barCanvas?.addEventListener("mousemove", (ev) => {
+      if (!barTip) return;
       const rect = barCanvas.getBoundingClientRect();
       const x = ev.clientX - rect.left;
+      const y = ev.clientY - rect.top;
       const hitIdx = state.barHitboxes.findIndex((b) => x >= b.x1 && x <= b.x2);
       if (hitIdx !== state.barHoverIdx) {
         state.barHoverIdx = hitIdx;
@@ -1854,15 +1880,13 @@
       }
       if (hitIdx >= 0) {
         const h = state.barHitboxes[hitIdx];
-        barTip.hidden = false;
         const n1 = h.legendNames[0] || "值1";
         const n2 = h.legendNames[1];
-        barTip.innerHTML =
-          `<strong>${esc(h.item.full || h.item.label)}</strong><br>` +
-          `${esc(n1)}: ${fmtCompact(h.item.v1)}` +
-          (n2 ? ` · ${esc(n2)}: ${fmtCompact(h.item.v2)}` : "");
-        barTip.style.left = Math.min(rect.width - 150, Math.max(8, x + 10)) + "px";
-        barTip.style.top = Math.max(6, ev.clientY - rect.top - 38) + "px";
+        const html =
+          `<div class="dash-tip-head">${esc(h.item.full || h.item.label)}</div>` +
+          `<div class="dash-tip-row"><span class="dash-tip-lbl">${esc(n1)}</span><span class="dash-tip-val">${esc(fmtCompact(h.item.v1))}</span></div>` +
+          (n2 ? `<div class="dash-tip-row"><span class="dash-tip-lbl">${esc(n2)}</span><span class="dash-tip-val">${esc(fmtCompact(h.item.v2))}</span></div>` : "");
+        positionDashTip(barTip, rect, x, y, html);
       } else {
         barTip.hidden = true;
       }
