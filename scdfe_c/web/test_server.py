@@ -68,9 +68,10 @@ class WebTests(unittest.TestCase):
         self.assertEqual(options, {"start_new_session": True, "close_fds": True})
 
         with patch.object(registry_module.os, "name", "nt"), \
-                patch.object(process_module.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200):
+                patch.object(process_module.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200), \
+                patch.object(process_module.subprocess, "CREATE_NO_WINDOW", 0x08000000):
             options = popen_options()
-        self.assertEqual(options, {"creationflags": 0x200, "close_fds": True})
+        self.assertEqual(options, {"creationflags": 0x200 | 0x08000000, "close_fds": True})
 
     def test_child_runtime_prefers_project_virtual_environment(self):
         with patch.object(process_module, "ROOT", Path(self.temp.name)), \

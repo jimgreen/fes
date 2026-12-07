@@ -35,6 +35,7 @@ from core.web_database import (
 )
 import config as project_config
 from core.web_tls import add_tls_arguments, resolve_cli_tls, wrap_http_server_tls
+from core.web_daemon import maybe_daemonize
 from core.workspace_paths import add_workspace_arguments, default_database_path
 from core import operation_audit as audit
 from core.web_http import (
@@ -877,6 +878,16 @@ def make_server(host=None, port=None, *, db_path=None, schema_dir=SCHEMA_DIR, se
 
 
 def main(argv=None):
+    project_root = Path(__file__).resolve().parents[2]
+    daemonized, cleaned_argv = maybe_daemonize(
+        "scdfe_c_web",
+        module="scdfe_c.web.server",
+        argv=argv,
+        cwd=project_root,
+        log_dir=project_root / "logs",
+    )
+    if daemonized:
+        return 0
     parser = argparse.ArgumentParser(description="SCADA definitions and RTU data web service")
     parser.add_argument("--host", default=None, help=f"服务监听主机地址（未指定时取 config.HOST: {project_config.get_host()}）")
     parser.add_argument("--port", type=int, default=None, help=f"服务监听端口（未指定时取 config.PORTS['scdfe_c']: {project_config.get_port('scdfe_c')}）")
@@ -884,12 +895,12 @@ def main(argv=None):
     parser.add_argument("--schema-dir", type=Path, default=SCHEMA_DIR)
     add_workspace_arguments(parser)
     add_tls_arguments(parser)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(cleaned_argv)
     args.host = project_config.get_host(args.host)
     args.port = _resolve_bind_port(args.port, "scdfe_c")
     logging.basicConfig(level=logging.INFO)
     workspace_root, preference, database = resolve_web_database_args('c', args)
-    tls_paths = resolve_cli_tls(args, project_root=Path(__file__).resolve().parents[2])
+    tls_paths = resolve_cli_tls(args, project_root=project_root)
     server = make_server(args.host, args.port, db_path=database, schema_dir=args.schema_dir, selection_path=preference, workspace_root=workspace_root, ssl_cert=tls_paths[0] if tls_paths else None, ssl_key=tls_paths[1] if tls_paths else None)
     bound_host, bound_port = server.server_address[:2]
     scheme = "https" if getattr(server, "tls_enabled", False) else "http"

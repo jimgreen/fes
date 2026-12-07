@@ -31,7 +31,12 @@ LOG = logging.getLogger("scada.process-control")
 
 def popen_options():
     if os.name == "nt":
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), "close_fds": True}
+        # 同时指定新进程组与无窗口标志，防止父终端关闭时级联终止采集/写库/指令子进程
+        flags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        return {"creationflags": flags, "close_fds": True}
     return {"start_new_session": True, "close_fds": True}
 
 

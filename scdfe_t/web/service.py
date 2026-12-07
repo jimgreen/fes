@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import csv
 import io
 from itertools import groupby
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -740,9 +741,18 @@ class TransStore:
                                      process_error="", process_exit_code=0)
                 try:
                     project_root = Path(__file__).resolve().parents[2]
+                    popen_kwargs: dict[str, Any] = {"close_fds": True}
+                    if os.name == "nt":
+                        # 脱离父控制台窗口与进程组，防止关闭 Web 启动窗口时级联杀死转发子进程
+                        popen_kwargs["creationflags"] = (
+                            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                        )
+                    else:
+                        popen_kwargs["start_new_session"] = True
                     process = subprocess.Popen(self._command(cid), cwd=str(project_root),
                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                               stderr=subprocess.DEVNULL, close_fds=True)
+                                               stderr=subprocess.DEVNULL, **popen_kwargs)
                 except OSError as exc:
                     self._update_runtime(cid, process_enable=0, process_status=5, process_pid=0,
                                          process_stop_time=_now_ms(), process_exit_code=-1, process_error=str(exc))
