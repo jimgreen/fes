@@ -44,8 +44,8 @@
       '<h2 id="database-selector-title"></h2>' +
       '<code class="database-current" aria-label="当前数据库"></code>' +
       '<div class="database-context-grid" hidden>' +
-      '<label class="database-context-field"><span>运行态</span><select id="database-runtime" aria-label="运行态名称"></select></label>' +
       '<label class="database-context-field"><span>场景</span><select id="database-scene" aria-label="场景名称"></select></label>' +
+      '<label class="database-context-field"><span>运行态</span><select id="database-runtime" aria-label="运行态名称"></select></label>' +
       '</div>' +
       '<div class="database-chooser"><div class="database-path-row">' +
       '<input id="database-input" aria-label="数据库相对路径" autocomplete="off" required spellcheck="false" role="combobox" aria-expanded="false" aria-controls="database-tree" aria-haspopup="tree">' +
@@ -80,9 +80,9 @@
     $('.database-current').textContent = current.relative_database || current.database;
     $('.database-current').title = '当前数据库';
     input.title = '相对于工作区根目录，使用 / 分隔';
-    const placeholderRuntime = current.runtime_name || current.default_runtime_name || 'realtime';
     const placeholderScene = current.scene_name || current.default_scene_name || 'scene';
-    input.placeholder = placeholderRuntime + '/' + placeholderScene + '/sqldb/fes/' + defaultRoleFile;
+    const placeholderRuntime = current.runtime_name || current.default_runtime_name || 'realtime';
+    input.placeholder = placeholderScene + '/' + placeholderRuntime + '/sqldb/fes/' + defaultRoleFile;
 
     function fillSelect(select, values, selected, emptyLabel) {
       select.replaceChildren();
@@ -104,42 +104,42 @@
     }
 
     function applyContextSelection() {
-      const rt = runtimeSelect.value, sc = sceneSelect.value;
-      if (!rt || !sc) return;
-      const folder = rt + '/' + sc + '/sqldb/fes';
+      const sc = sceneSelect.value, rt = runtimeSelect.value;
+      if (!sc || !rt) return;
+      const folder = sc + '/' + rt + '/sqldb/fes';
       selectFolder(folder);
       input.value = folder + '/' + defaultRoleFile;
       setPopup(false);
       validate();
     }
 
-    async function refreshContexts(preferredRuntime, preferredScene, {applyPath = false} = {}) {
+    async function refreshContexts(preferredScene, preferredRuntime, {applyPath = false} = {}) {
       const seq = ++contextSequence;
       try {
-        const query = preferredRuntime ? '?runtime=' + encodeURIComponent(preferredRuntime) : '';
+        const query = preferredScene ? '?scene=' + encodeURIComponent(preferredScene) : '';
         const ctx = await api('/api/database/contexts' + query);
         if (seq !== contextSequence) return;
-        const runtimes = Array.isArray(ctx.runtimes) ? ctx.runtimes : [];
-        contextGrid.hidden = runtimes.length === 0;
-        if (!runtimes.length) return;
-        const rt = fillSelect(runtimeSelect, runtimes, preferredRuntime || current.runtime_name || ctx.runtime_name, '无运行态');
-        let scenes = Array.isArray(ctx.scenes) ? ctx.scenes : [];
-        if (rt && rt !== ctx.runtime_name) {
-          const next = await api('/api/database/contexts?runtime=' + encodeURIComponent(rt));
+        const scenes = Array.isArray(ctx.scenes) ? ctx.scenes : [];
+        contextGrid.hidden = scenes.length === 0;
+        if (!scenes.length) return;
+        const sc = fillSelect(sceneSelect, scenes, preferredScene || current.scene_name || ctx.scene_name, '无场景');
+        let runtimes = Array.isArray(ctx.runtimes) ? ctx.runtimes : [];
+        if (sc && sc !== ctx.scene_name) {
+          const next = await api('/api/database/contexts?scene=' + encodeURIComponent(sc));
           if (seq !== contextSequence) return;
-          scenes = Array.isArray(next.scenes) ? next.scenes : [];
+          runtimes = Array.isArray(next.runtimes) ? next.runtimes : [];
         }
-        fillSelect(sceneSelect, scenes, preferredScene || current.scene_name, '无场景');
-        if (applyPath && runtimeSelect.value && sceneSelect.value) applyContextSelection();
+        fillSelect(runtimeSelect, runtimes, preferredRuntime || current.runtime_name, '无运行态');
+        if (applyPath && sceneSelect.value && runtimeSelect.value) applyContextSelection();
       } catch (_) {
         contextGrid.hidden = true;
       }
     }
 
-    runtimeSelect.addEventListener('change', () => {
-      refreshContexts(runtimeSelect.value, '', {applyPath: true});
+    sceneSelect.addEventListener('change', () => {
+      refreshContexts(sceneSelect.value, '', {applyPath: true});
     });
-    sceneSelect.addEventListener('change', applyContextSelection);
+    runtimeSelect.addEventListener('change', applyContextSelection);
     function showError(message) { error.textContent = message; error.hidden = !message; }
     function showFolderError() {
       folderError.textContent = folderReadError || folderSaveError;
@@ -334,7 +334,7 @@
       clearTimeout(timer);
       input.value = current.relative_database || current.database;
       setPopup(false); dialog.showModal();
-      refreshContexts(current.runtime_name, current.scene_name, {applyPath: false});
+      refreshContexts(current.scene_name, current.runtime_name, {applyPath: false});
       validate();
     });
     $('#database-cancel').addEventListener('click', () => dialog.close());

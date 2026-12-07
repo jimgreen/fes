@@ -20,7 +20,7 @@ class WorkspaceRootTests(unittest.TestCase):
 
     @contextmanager
     def server(self, factory, root):
-        database = root / 'realtime' / 'qinling' / 'first.db'
+        database = root / 'qinling' / 'realtime' / 'first.db'
         database.parent.mkdir(parents=True, exist_ok=True)
         server = factory('127.0.0.1', 0, db_path=database, workspace_root=root,
                          selection_path=root / 'selection.json')
@@ -40,13 +40,22 @@ class WorkspaceRootTests(unittest.TestCase):
                 with self.server(factory, root) as server:
                     status, info = self.request(server, 'GET', '/api/database')
                     self.assertEqual(status, 200)
-                    self.assertEqual(info['database'], 'realtime/qinling/first.db')
+                    self.assertEqual(info['database'], 'qinling/realtime/first.db')
+                    self.assertEqual(info['scene_name'], 'qinling')
+                    self.assertEqual(info['runtime_name'], 'realtime')
+                    self.assertEqual(info['scenes'], ['qinling'])
+                    self.assertEqual(info['runtimes'], ['realtime'])
                     self.assertEqual(info['relative_database'], info['database'])
                     self.assertEqual(info['workspace_root'], str(root.resolve()))
+                    status, contexts = self.request(server, 'GET', '/api/database/contexts?scene=qinling')
+                    self.assertEqual(status, 200)
+                    self.assertEqual(contexts['scene_name'], 'qinling')
+                    self.assertEqual(contexts['scenes'], ['qinling'])
+                    self.assertEqual(contexts['runtimes'], ['realtime'])
                     _, tree = self.request(server, 'GET', '/api/database/tree?directory=.')
                     self.assertIsNone(tree['parent'])
                     self.assertEqual(tree['directory'], '.')
-                    self.assertEqual(tree['entries'][0]['path'], 'realtime')
+                    self.assertEqual(tree['entries'][0]['path'], 'qinling')
                     _, health = self.request(server, 'GET', '/api/health')
                     self.assertEqual(health['database'], info['database'])
                     _, created = self.request(server, 'POST', '/api/database/mkdir',
@@ -71,9 +80,9 @@ class WorkspaceRootTests(unittest.TestCase):
                 outside.mkdir()
                 with self.server(factory, root) as server:
                     _, info = self.request(server, 'GET', '/api/database')
-                    bad_paths = ['..', '../outside', 'realtime/../../outside', str(outside),
+                    bad_paths = ['..', '../outside', 'qinling/../../outside', str(outside),
                                  '/outside', 'C:/outside', 'C:outside', r'..\outside',
-                                 r'\\server\share', 'realtime/.. /outside']
+                                 r'\\server\share', 'qinling/.. /outside']
                     for bad in bad_paths:
                         for endpoint in ('tree?directory=', 'validate?path='):
                             status, error = self.request(server, 'GET', '/api/database/' + endpoint + quote(bad, safe=''))

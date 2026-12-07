@@ -52,11 +52,11 @@ class WorkspacePathsTests(unittest.TestCase):
             ):
                 self.assertEqual(
                     database_directory(),
-                    (root / "simulation" / "huashan" / "sqldb" / "fes").resolve(),
+                    (root / "huashan" / "simulation" / "sqldb" / "fes").resolve(),
                 )
                 self.assertEqual(
                     default_database_path("c"),
-                    (root / "simulation" / "huashan" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
+                    (root / "huashan" / "simulation" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
                 )
                 self.assertEqual(
                     default_database_path("t"),
@@ -64,12 +64,12 @@ class WorkspacePathsTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     default_database_path("s"),
-                    (root / "simulation" / "huashan" / "sqldb" / "fes" / "scdfe_s.db").resolve(),
+                    (root / "huashan" / "simulation" / "sqldb" / "fes" / "scdfe_s.db").resolve(),
                 )
                 # 显式参数优先于环境变量
                 self.assertEqual(
                     default_database_path("c", root, "realtime", "qinling"),
-                    (root / "realtime" / "qinling" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
+                    (root / "qinling" / "realtime" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
                 )
 
     def test_validate_segment_rejects_traversal(self):
@@ -107,7 +107,7 @@ class WorkspacePathsTests(unittest.TestCase):
             self.assertEqual(ws_root, root.resolve())
             self.assertEqual(
                 db_path,
-                (root / "simulation" / "qinling" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
+                (root / "qinling" / "simulation" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
             )
             self.assertTrue(pref.is_relative_to(root.resolve()))
 
@@ -115,29 +115,31 @@ class WorkspacePathsTests(unittest.TestCase):
             _, cli_db = resolve_cli_database("s", None, workspace_root=root, runtime_name="realtime", scene_name="qinling")
             self.assertEqual(
                 cli_db,
-                (root / "realtime" / "qinling" / "sqldb" / "fes" / "scdfe_s.db").resolve(),
+                (root / "qinling" / "realtime" / "sqldb" / "fes" / "scdfe_s.db").resolve(),
             )
 
     def test_context_discovery_and_inference(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / "ws"
-            (root / "realtime" / "qinling" / "sqldb" / "fes").mkdir(parents=True)
-            (root / "simulation" / "demo" / "sqldb" / "fes").mkdir(parents=True)
+            (root / "qinling" / "realtime" / "sqldb" / "fes").mkdir(parents=True)
+            (root / "demo" / "simulation" / "sqldb" / "fes").mkdir(parents=True)
             (root / ".scdfe").mkdir(parents=True)
+            self.assertEqual(list_scenes(root), ["demo", "qinling"])
+            self.assertEqual(list_scenes(root, "realtime"), ["demo", "qinling"])
             self.assertEqual(list_runtimes(root), ["realtime", "simulation"])
-            self.assertEqual(list_scenes(root, "realtime"), ["qinling"])
-            self.assertEqual(list_scenes(root, "simulation"), ["demo"])
+            self.assertEqual(list_runtimes(root, "qinling"), ["realtime"])
+            self.assertEqual(list_runtimes(root, "demo"), ["simulation"])
             ctx = infer_workspace_context(
-                root / "realtime" / "qinling" / "sqldb" / "fes" / "scdfe_c.db",
+                root / "qinling" / "realtime" / "sqldb" / "fes" / "scdfe_c.db",
                 root,
             )
             self.assertEqual(ctx["runtime_name"], "realtime")
             self.assertEqual(ctx["scene_name"], "qinling")
-            self.assertEqual(ctx["sqldb_directory"], "realtime/qinling/sqldb/fes")
+            self.assertEqual(ctx["sqldb_directory"], "qinling/realtime/sqldb/fes")
 
     def test_simulator_store_blocks_business_filename_in_new_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
-            target = Path(folder) / "realtime" / "qinling" / "sqldb" / "fes" / "scdfe_c.db"
+            target = Path(folder) / "qinling" / "realtime" / "sqldb" / "fes" / "scdfe_c.db"
             with self.assertRaisesRegex(ValueError, "业务库"):
                 SimulatorStore(target)
 
@@ -169,7 +171,7 @@ class WorkspacePathsTests(unittest.TestCase):
             (repo_dir / ".tmp_junk.py").write_text("x = 1\n", encoding="utf-8")
 
             # 先在目标放一个已存在旧库，测试 --overwrite 备份覆盖
-            target_dir = workspace_root / "realtime" / "qinling" / "sqldb" / "fes"
+            target_dir = workspace_root / "qinling" / "realtime" / "sqldb" / "fes"
             target_dir.mkdir(parents=True)
             with closing(ScadaStore(target_dir / "scdfe_c.db")) as old_dst:
                 old_dst.create_row("fes_rtu_define", {"rtu_id": 99, "name": "旧目标", "channel_id": 99, "channel_type": "iec104"})
@@ -245,7 +247,7 @@ class WorkspacePathsTests(unittest.TestCase):
                 self.assertEqual(resolve_scene_name(), "taibai")
                 self.assertEqual(
                     default_database_path("c"),
-                    (cfg_ws / "simulation" / "taibai" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
+                    (cfg_ws / "taibai" / "simulation" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
                 )
 
                 # 通过 --workspace / --scene 显式指定时优先采用指定值，未指定项仍回落 config.py
@@ -261,7 +263,7 @@ class WorkspacePathsTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     db_only_scene,
-                    (cfg_ws / "simulation" / "huashan" / "sqldb" / "fes" / "scdfe_s.db").resolve(),
+                    (cfg_ws / "huashan" / "simulation" / "sqldb" / "fes" / "scdfe_s.db").resolve(),
                 )
 
                 args_both = parser.parse_args(["--workspace", str(cli_ws), "--scene", "zhongnan"])
@@ -274,7 +276,7 @@ class WorkspacePathsTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     db_both,
-                    (cli_ws / "simulation" / "zhongnan" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
+                    (cli_ws / "zhongnan" / "simulation" / "sqldb" / "fes" / "scdfe_c.db").resolve(),
                 )
 
                 # config.WORKSPACE 为相对路径时，相对于仓库根目录解析
@@ -309,8 +311,8 @@ class WorkspacePathsTests(unittest.TestCase):
             base = Path(folder)
             cfg_ws = base / "cfg_ws"
             cli_ws = base / "cli_ws"
-            cfg_c = cfg_ws / "realtime" / "alpha" / "sqldb" / "fes" / "scdfe_c.db"
-            cli_c = cli_ws / "realtime" / "beta" / "sqldb" / "fes" / "scdfe_c.db"
+            cfg_c = cfg_ws / "alpha" / "realtime" / "sqldb" / "fes" / "scdfe_c.db"
+            cli_c = cli_ws / "beta" / "realtime" / "sqldb" / "fes" / "scdfe_c.db"
             cfg_c.parent.mkdir(parents=True)
             cli_c.parent.mkdir(parents=True)
             with closing(ScadaStore(cfg_c)) as store:
@@ -331,14 +333,14 @@ class WorkspacePathsTests(unittest.TestCase):
                  patch.object(project_config, "SCENE", "alpha"):
                 # 不带参数：自动使用 config.py 的 alpha 场景
                 s_migrate.main([])
-                cfg_s = cfg_ws / "realtime" / "alpha" / "sqldb" / "fes" / "scdfe_s.db"
+                cfg_s = cfg_ws / "alpha" / "realtime" / "sqldb" / "fes" / "scdfe_s.db"
                 self.assertTrue(cfg_s.is_file())
                 with closing(SimulatorStore(cfg_s)) as store:
                     self.assertEqual(store.get_row("fes_rtu_define", [1])["name"], "alpha_rtu")
 
                 # 带参数：优先使用命令行指定的 workspace 与 scene
                 s_migrate.main(["--workspace", str(cli_ws), "--scene", "beta"])
-                cli_s = cli_ws / "realtime" / "beta" / "sqldb" / "fes" / "scdfe_s.db"
+                cli_s = cli_ws / "beta" / "realtime" / "sqldb" / "fes" / "scdfe_s.db"
                 self.assertTrue(cli_s.is_file())
                 with closing(SimulatorStore(cli_s)) as store:
                     self.assertEqual(store.get_row("fes_rtu_define", [2])["name"], "beta_rtu")

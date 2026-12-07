@@ -1,7 +1,7 @@
 """将 FES 数据库统一由仓库 db/ 迁移至三参数工作区目录的工具。
 
 目标目录格式：
-    <workspace_root>/<runtime_name>/<scene_name>/sqldb/fes/
+    <workspace_root>/<scene_name>/<runtime_name>/sqldb/fes/
 
 核心保障：
 1. 迁移前检查源库与目标库是否持有活跃 InstanceLock，运行中直接中止；
@@ -248,7 +248,7 @@ def migrate_workspace_databases(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="将 SCADA 数据库统一迁移至 <workspace_root>/<runtime_name>/<scene_name>/sqldb/scada"
+        description="将 FES 数据库统一迁移至 <workspace_root>/<scene_name>/<runtime_name>/sqldb/fes"
     )
     parser.add_argument(
         "--source-dir",
