@@ -1,4 +1,4 @@
-"""统一 HTTPS/TLS 配置解析与全服务参数校验单元测试。"""
+"""统一 HTTPS/TLS 配置解析、默认证书自动探测与 --http 开关单元测试。"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,15 @@ import tempfile
 import unittest
 from unittest import mock
 
-from core.web_tls import ENV_SSL_CERT, ENV_SSL_KEY, add_tls_arguments, resolve_tls_paths, wrap_http_server_tls
+from core.web_tls import (
+    ENV_SSL_CERT,
+    ENV_SSL_DISABLE,
+    ENV_SSL_KEY,
+    add_tls_arguments,
+    resolve_cli_tls,
+    resolve_tls_paths,
+    wrap_http_server_tls,
+)
 
 
 class WebTlsTests(unittest.TestCase):
@@ -17,10 +25,15 @@ class WebTlsTests(unittest.TestCase):
         args = parser.parse_args(["--ssl-cert", "a.pem", "--ssl-key", "b.pem"])
         self.assertEqual(args.ssl_cert, Path("a.pem"))
         self.assertEqual(args.ssl_key, Path("b.pem"))
+        self.assertFalse(args.force_http)
+
+        args_http = parser.parse_args(["--http"])
+        self.assertTrue(args_http.force_http)
 
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(ENV_SSL_CERT, None)
             os.environ.pop(ENV_SSL_KEY, None)
+            os.environ.pop(ENV_SSL_DISABLE, None)
             self.assertIsNone(resolve_tls_paths())
 
         with tempfile.TemporaryDirectory() as directory:
@@ -30,23 +43,51 @@ class WebTlsTests(unittest.TestCase):
             cert.write_text("dummy-cert", encoding="utf-8")
             key.write_text("dummy-key", encoding="utf-8")
 
-            # 单边传参必须报错
             with self.assertRaises(ValueError):
                 resolve_tls_paths(cert, None)
             with self.assertRaises(ValueError):
                 resolve_tls_paths(None, key)
-
-            # 文件不存在必须报错
             with self.assertRaises(FileNotFoundError):
                 resolve_tls_paths(root / "missing.pem", key)
 
-            # 成对有效路径可正常解析
             resolved = resolve_tls_paths(cert, key)
             self.assertEqual(resolved, (cert.resolve(), key.resolve()))
 
-            # 环境变量兜底自动生效
             with mock.patch.dict(os.environ, {ENV_SSL_CERT: str(cert), ENV_SSL_KEY: str(key)}):
                 self.assertEqual(resolve_tls_paths(), (cert.resolve(), key.resolve()))
+                self.assertIsNone(resolve_tls_paths(disable_tls=True))
+
+    def test_auto_discover_default_certs_and_http_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shared_root = Path(directory)
+            proj = shared_root / "fes"
+            proj.mkdir(parents=True)
+            # 证书放在共同上级根目录 <shared_root>/certs/ 下，全部兄弟模块自动共享
+            cert_dir = shared_root / "certs"
+            cert_dir.mkdir(parents=True)
+            cert = cert_dir / "server.pem"
+            key = cert_dir / "server-key.pem"
+            cert.write_text("dummy-cert", encoding="utf-8")
+            key.write_text("dummy-key", encoding="utf-8")
+
+            parser = add_tls_arguments(argparse.ArgumentParser())
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(ENV_SSL_CERT, None)
+                os.environ.pop(ENV_SSL_KEY, None)
+                os.environ.pop(ENV_SSL_DISABLE, None)
+
+                # 零参数自动发现共同根目录共享证书 certs/server.pem + server-key.pem
+                args_empty = parser.parse_args([])
+                self.assertEqual(resolve_cli_tls(args_empty, project_root=proj), (cert.resolve(), key.resolve()))
+                self.assertEqual(resolve_cli_tls(args_empty, project_root=shared_root / "scada"), (cert.resolve(), key.resolve()))
+
+                # --http 强制回退明文 HTTP
+                args_http = parser.parse_args(["--http"])
+                self.assertIsNone(resolve_cli_tls(args_http, project_root=proj))
+
+                # SCADA_SSL_DISABLE=1 同样强制回退明文 HTTP
+                with mock.patch.dict(os.environ, {ENV_SSL_DISABLE: "1"}):
+                    self.assertIsNone(resolve_cli_tls(args_empty, project_root=proj))
 
     def test_wrap_http_server_tls_disabled_when_unset(self):
         class DummyServer:

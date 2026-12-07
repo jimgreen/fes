@@ -44,7 +44,7 @@ from core.web_database import (
     selection_file,
 )
 import config as project_config
-from core.web_tls import add_tls_arguments, wrap_http_server_tls
+from core.web_tls import add_tls_arguments, resolve_cli_tls, wrap_http_server_tls
 from core.workspace_paths import add_workspace_arguments, default_database_path
 from core import operation_audit as audit
 from core.service_log import ServiceFileLog
@@ -1060,7 +1060,8 @@ def main(argv=None):
     args.port = _resolve_bind_port(args.port, "scdfe_s")
     logging.basicConfig(level=logging.INFO)
     workspace_root, preference, database = resolve_web_database_args('s', args)
-    server = make_server(args.host, args.port, db_path=database, schema_dir=args.schema_dir, selection_path=preference, workspace_root=workspace_root, ssl_cert=args.ssl_cert, ssl_key=args.ssl_key)
+    tls_paths = resolve_cli_tls(args, project_root=Path(__file__).resolve().parents[2])
+    server = make_server(args.host, args.port, db_path=database, schema_dir=args.schema_dir, selection_path=preference, workspace_root=workspace_root, ssl_cert=tls_paths[0] if tls_paths else None, ssl_key=tls_paths[1] if tls_paths else None)
     bound_host, bound_port = server.server_address[:2]
     scheme = "https" if getattr(server, "tls_enabled", False) else "http"
     print(f"SCADA web: {scheme}://{bound_host}:{bound_port}/", flush=True)
